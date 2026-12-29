@@ -4,6 +4,7 @@
 .launcher-state
 .launcher-token
 .launcher-tasks/
+.launcher-wsl
 launcher/goldcage.ico
 launcher/GoldCageApp.vbs
 proxy/sing-box.json

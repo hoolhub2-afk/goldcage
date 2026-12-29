@@ -39,6 +39,25 @@ for p in "${parts[@]}"; do
 done
 export PATH="/config/.local/bin${clean:+:$clean}"
 
+# 安装 Claude Code。首次开机时网络隧道可能还没接通，所以要重试；加锁避免后台安装和手动打开同时进行
+install_claude() {
+  (
+    flock -n 9 || { echo "[GoldCage] 后台正在安装 Claude Code，请稍候..." >&2; flock 9; }
+    for _ in $(seq 1 "$1"); do
+      [ -x /config/.local/bin/claude ] && exit 0
+      (set -o pipefail; curl -fsSL --connect-timeout 10 https://claude.ai/install.sh | bash)
+      [ -x /config/.local/bin/claude ] && exit 0
+      sleep 3
+    done
+    exit 1
+  ) 9>/tmp/.claude-install.lock
+}
+
+if [ "${1:-}" = "--install" ]; then
+  install_claude 40
+  exit
+fi
+
 if [ "${1:-}" = "--shell" ]; then
   shift
   exec /bin/bash -il "$@"
@@ -46,7 +65,7 @@ fi
 
 if [ ! -x /config/.local/bin/claude ]; then
   echo "[GoldCage] 首次运行正在安装官方 Claude Code..." >&2
-  curl -fsSL https://claude.ai/install.sh | bash || {
+  install_claude 3 || {
     echo "[GoldCage] Claude Code 安装失败，请检查代理连通性后重试" >&2
     exit 1
   }

@@ -101,7 +101,7 @@ RUN find /custom-cont-init.d /usr/local/bin /defaults/startwm.sh /opt/claude-vm-
     locale-gen
 
 # 网页客户端的两份副本（40-notice 启动时选用其中一份）：
-# - web-fixed：在页面最前面固定像素密度，浏览器拖到不同显示器上时，远程桌面的分辨率和界面大小保持不变
+# - web-fixed：窗口标题加上作者署名；在页面最前面固定像素密度，浏览器拖到不同显示器上时，远程桌面的分辨率和界面大小保持不变
 # - web-notice：web-fixed 再加上顶部署名条（GoldCage · jidouqie · 抖音「吉豆茄」），作者模式之外使用
 # 交互式终端的署名：bash.bashrc 读取 /etc/profile.d/zz-notice.sh（启用时才存在）
 RUN set -eux; \
@@ -109,6 +109,9 @@ RUN set -eux; \
     perl -0pi -e 'BEGIN { local $/; open my $f, "<", "/usr/local/share/notice/dpr-snippet.html" or die; $s = <$f> } s#<head>#<head>$s#' \
         /usr/share/selkies/web-fixed/index.html; \
     grep -q '/\*dpr\*/' /usr/share/selkies/web-fixed/index.html; \
+    perl -0pi -e 'BEGIN { local $/; open my $f, "<", "/usr/local/share/notice/title-snippet.html" or die; $s = <$f> } s#<title>[^<]*</title>#<title>Claude 桌面</title>$s#' \
+        /usr/share/selkies/web-fixed/index.html; \
+    grep -q '作者 吉豆茄' /usr/share/selkies/web-fixed/index.html; \
     cp -a /usr/share/selkies/web-fixed /usr/share/selkies/web-notice; \
     perl -0pi -e 'BEGIN { local $/; open my $f, "<", "/usr/local/share/notice/web-snippet.html" or die; $s = <$f> } s#</body>#$s</body>#' \
         /usr/share/selkies/web-notice/index.html; \

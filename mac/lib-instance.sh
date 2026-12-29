@@ -35,11 +35,33 @@ show_notice() {
   echo "────────────────────────────────────────────────────────────"
 }
 
+# 已有的环境。只用启动器新建过环境的人没有默认环境，这时不列 default，免得去启动、配置一个不存在的环境
 instance_list() {
-  echo default
-  local d
-  for d in "$INSTANCES_DIR"/*/; do [ -f "${d}.env" ] && basename "$d"; done 2>/dev/null
+  local d others
+  others="$(for d in "$INSTANCES_DIR"/*/; do [ -f "${d}.env" ] && basename "$d"; done 2>/dev/null)"
+  if [ -z "$others" ] || default_configured; then echo default; fi
+  [ -z "$others" ] || printf '%s\n' "$others"
 }
+
+# 默认环境是否真的配置过：有出口配置、填过节点、认领过数据卷，或者已经有容器
+default_configured() {
+  local v
+  [ -f proxy/sing-box.json ] && return 0
+  if [ -f .env ]; then
+    grep -qE '^PROXY_NODE_URL=.' .env && return 0
+    v="$(grep -E '^DATA_VOLUME=.' .env | tail -n1)"
+    [ -n "$v" ] && ! grep -qxF "$v" .env.example 2>/dev/null && return 0
+  fi
+  ( instance_use default >/dev/null 2>&1; [ -n "$(project_containers)" ] )
+}
+
+# 当前环境的容器 ID（含改名前的 claudebox 项目），附加参数原样传给 docker ps。
+# 只认自己的容器：端口上有响应不代表是这套环境，3000 常被别的开发服务占用
+project_containers() {
+  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" "$@" 2>/dev/null
+  if [ "$INSTANCE" = default ]; then docker ps -aq --filter label=com.docker.compose.project=claudebox "$@" 2>/dev/null; fi
+}
+service_running() { [ -n "$(project_containers --filter "label=com.docker.compose.service=$1" --filter status=running)" ]; }
 
 # 切换到某个实例：设置 INSTANCE / ENV_FILE / PROJECT
 instance_use() {
@@ -68,7 +90,7 @@ instance_pick() {
   if [ -n "$arg" ]; then PICKED="$arg"; return 0; fi
   for name in $(instance_list); do names+=("$name"); done
   n=${#names[@]}
-  if [ "$n" -le 1 ]; then PICKED=default; return 0; fi
+  if [ "$n" -le 1 ]; then PICKED="${names[0]:-default}"; return 0; fi
   echo
   echo "【选择实例】"
   for ((i = 0; i < n; i++)); do printf '  %d) %-14s http://127.0.0.1:%s\n' $((i + 1)) "${names[$i]}" "$(port_of "${names[$i]}")"; done
@@ -181,6 +203,21 @@ $(docker inspect -f '{{.Config.Hostname}}' $ids 2>/dev/null)"
 
 free_port() { local p=3100 DOCKER_PORTS; DOCKER_PORTS="$(docker_host_ports)"; while port_in_use "$p"; do p=$((p + 1)); done; echo "$p"; }
 
+# 端口被别的程序占着时：还没建过容器就换一个空闲端口；已经在用的环境不擅自换端口，直接说明被谁占用
+resolve_port_conflict() {
+  local port="$1" owner new
+  service_running net && return 0
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || return 0
+  owner="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -Fc 2>/dev/null | sed -n 's/^c//p' | head -n1)"
+  if [ -z "$(project_containers)" ]; then
+    new="$(free_port)"
+    set_env DESKTOP_PORT "$new"
+    echo "  端口 ${port} 正被其他程序占用${owner:+（$owner）}，已改用端口 ${new}"
+    return 0
+  fi
+  fail "端口 ${port} 正被其他程序占用${owner:+（$owner）}，环境没有启动。请先关闭占用它的程序；或者把 $ENV_FILE 里的 DESKTOP_PORT 改成别的端口，再重新启动"
+}
+
 new_instance() {
   local name="$1" dir base_env base_sb port cur
   [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || fail "实例名只能用小写字母、数字和连字符，最多 20 个字符：$name"
@@ -230,17 +267,22 @@ new_instance() {
 
 # ---------- 启动 ----------
 
+# 限时 5 秒：Docker 启动过程中 docker info 可能一直不返回；docker 会忽略 ALRM 信号，要由父进程强制结束
+docker_ready() {
+  perl -e 'my $p = fork; exec @ARGV if !$p; $SIG{ALRM} = sub { kill 9, $p; exit 124 }; alarm 5; waitpid $p, 0; exit $? >> 8' docker info >/dev/null 2>&1
+}
+
 ensure_docker() {
-  if ! docker info >/dev/null 2>&1; then
+  if ! docker_ready; then
     if [ ! -d "/Applications/Docker.app" ] && ! command -v docker >/dev/null 2>&1; then
       fail "未检测到 Docker Desktop，请先安装 Docker Desktop（https://www.docker.com/products/docker-desktop/）后重试"
     fi
     echo "正在启动 Docker Desktop..."
     open -a Docker
     local _
-    for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
+    for _ in $(seq 1 60); do docker_ready && break; sleep 2; done
   fi
-  docker info >/dev/null 2>&1 || fail "Docker 没有启动成功，请手动打开 Docker Desktop 后重试"
+  docker_ready || fail "Docker 没有启动成功。请看一下 Docker 窗口里的提示（第一次打开要先同意使用条款），处理后重试"
   local ncpu mem_bytes mem_gb
   ncpu="$(docker info --format '{{.NCPU}}' 2>/dev/null || echo 0)"
   mem_bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
@@ -713,8 +755,11 @@ dc_build_with_outlet() {
 }
 
 # 首次克隆仓库时：从模板生成默认实例的配置，并让用户选择本机代理端口或导入独立 VPN 节点链接
+# 参数是用户指定的环境名（可留空）。指定了别的环境，或本机只有其他环境时，不去配置用不到的默认环境
 first_run_default() {
   local saved_env="${ENV_FILE:-.env}"
+  if [ -n "${1:-}" ] && [ "$1" != default ] && [ "$1" != all ]; then return 0; fi
+  if [ "${1:-}" != default ] && ! instance_list | grep -qx default; then return 0; fi
   ENV_FILE=".env"
   if [ ! -f .env ] && [ -f .env.example ]; then
     cp .env.example .env
@@ -1023,6 +1068,14 @@ probe_proxy_geoip() {
   [ -n "$PROBED_IP" ] && [ -n "$PROBED_CC" ] && [ -n "$PROBED_TZ" ]
 }
 
+# 启动器发起的启动没有终端可以回答问题：留一行机器可读的原因，让面板弹窗询问
+panel_blocked() {
+  [ "${GC_PANEL:-0}" = 1 ] || return 0
+  printf 'GC_BLOCKED|%s|%s|%s|%s|%s|%s\n' "$1" "$(get_env BOX_LOCKED_IP)" "${PROBED_IP:-}" "${PROBED_CC:-}" "${PROBED_CITY:-}" "${PROBED_TZ:-}"
+}
+# 用户已在面板里确认接受的出口 IP（只对这一个 IP 有效，出口又变了会重新询问）
+panel_accepted() { [ -n "${GC_ACCEPT_IP:-}" ] && [ "$GC_ACCEPT_IP" = "$PROBED_IP" ]; }
+
 block_and_stop_if_running() {
   local msg="$1"
   if [ -n "$(dc ps -q desktop 2>/dev/null)" ]; then
@@ -1054,6 +1107,8 @@ check_and_lock_region_ip() {
     echo
     echo "  ⚠ 警告：未能通过代理探测到当前出口 IP（代理软件可能未启动、端口未通或节点超时）！"
     if [ ! -t 0 ] || [ "${AUTO_DEPLOY:-0}" = "1" ]; then
+      PROBED_IP=""; PROBED_CC=""; PROBED_CITY=""; PROBED_TZ=""
+      panel_blocked probe_failed
       block_and_stop_if_running "无法验证代理出口 IP，已自动阻断启动"
     fi
     read -r -p "  是否仍要强制继续启动？(y/N，直接回车取消并阻断)：" ans
@@ -1073,6 +1128,7 @@ check_and_lock_region_ip() {
       fail "检测到不受支持的代理出口地区（${PROBED_CC}），请切换代理节点后再构建"
     fi
     if [ ! -t 0 ] || [ "${AUTO_DEPLOY:-0}" = "1" ]; then
+      panel_blocked unsupported_region
       block_and_stop_if_running "检测到不受支持的代理出口地区（${PROBED_CC}），已自动阻断启动。请提醒用户切换至美国、新加坡、英国、日本、欧盟等受支持节点并开启全局模式"
     fi
     read -r -p "  已阻断本次启动。如你明确知晓并接受风险仍要强制打开，请输入 yes（直接回车取消）：" ans
@@ -1112,10 +1168,15 @@ check_and_lock_region_ip() {
       echo
       echo "  ⚠ 警告：当前代理出口位置（${PROBED_IP} · ${probed_place} / ${PROBED_TZ}）与本实例锁定的环境（${locked_place} / ${cur_tz}）不一致！"
       echo "    （为保护账号指纹稳定，已构建好的容器内部环境 ${cur_tz} 不会被修改）"
-      if [ ! -t 0 ] || [ "${AUTO_DEPLOY:-0}" = "1" ]; then
+      ans=""
+      if panel_accepted; then
+        ans=y
+      elif [ ! -t 0 ] || [ "${AUTO_DEPLOY:-0}" = "1" ]; then
+        panel_blocked ip_changed
         block_and_stop_if_running "出口城市时区（${PROBED_CC} / ${PROBED_TZ}）与实例锁定环境（${cur_cc} / ${cur_tz}）不一致，已自动阻断"
+      else
+        read -r -p "  是否接受此次出口风险并继续打开？(y/N，直接回车取消并阻断)：" ans
       fi
-      read -r -p "  是否接受此次出口风险并继续打开？(y/N，直接回车取消并阻断)：" ans
       case "$ans" in
         [yY]*) ;;
         *) block_and_stop_if_running "已阻断启动。请切回 ${locked_place}（${cur_tz}）代理节点后再启动" ;;
@@ -1140,10 +1201,15 @@ check_and_lock_region_ip() {
     echo "    · 原锁定出口 IP：${locked_ip}（锁定环境：${locked_place} · ${cur_tz} · ${cur_lang}）"
     echo "    · 当前新出口 IP：${PROBED_IP}（当前城市位置：${probed_place} · ${PROBED_TZ}）"
     echo "    （注：若确认继续，容器内部已构建好的地区与城市时区 ${cur_tz} 仍将保持锁定不变）"
-    if [ ! -t 0 ] || [ "${AUTO_DEPLOY:-0}" = "1" ]; then
-      block_and_stop_if_running "代理出口 IP 已变化（${locked_ip} → ${PROBED_IP}），已自动阻断；请在终端交互确认或切回原节点"
+    ans=""
+    if panel_accepted; then
+      ans=y
+    elif [ ! -t 0 ] || [ "${AUTO_DEPLOY:-0}" = "1" ]; then
+      panel_blocked ip_changed
+      block_and_stop_if_running "代理出口 IP 已变化（${locked_ip} → ${PROBED_IP}），已自动阻断；请切回原节点，或在启动器里点「启动」并确认接受新 IP"
+    else
+      read -r -p "  是否接受本次 IP 变更风险并继续打开？(y/N，直接回车取消并阻断)：" ans
     fi
-    read -r -p "  是否接受本次 IP 变更风险并继续打开？(y/N，直接回车取消并阻断)：" ans
     case "$ans" in
       [yY]*)
         [ "$unsupported" = 0 ] && set_env BOX_LOCKED_IP "$PROBED_IP"
@@ -1212,6 +1278,8 @@ focus_chrome_window() {
 
 open_desktop() {
   [ "${NO_BROWSER:-0}" = 1 ] && return 0
+  # 启动器里点「重启桌面」：原来的窗口还开着就刷新它
+  if [ "${GC_REUSE_WINDOW:-0}" = 1 ] && focus_chrome_window "http://127.0.0.1:$1" reload; then return 0; fi
   if [ -d "/Applications/Google Chrome.app" ]; then
     open -na "Google Chrome" --args "--app=http://127.0.0.1:$1"
   elif [ -d "/Applications/Microsoft Edge.app" ]; then
@@ -1325,7 +1393,7 @@ start_instance() {
   echo
   echo "======== 实例 $INSTANCE ========"
   # 容器常驻后台：已经在运行也先校验出口 IP 是否变动或落入不支持地区，通过后再打开窗口
-  if curl -s -o /dev/null -m 2 "http://127.0.0.1:$port"; then
+  if service_running desktop && curl -s -o /dev/null -m 2 "http://127.0.0.1:$port"; then
     check_and_lock_region_ip
     echo "实例 $INSTANCE 已在运行，正在打开桌面..."
     ensure_hostrun
@@ -1333,6 +1401,8 @@ start_instance() {
     open_desktop "$port"
     return 0
   fi
+  resolve_port_conflict "$port"
+  port="$(get_env DESKTOP_PORT)"; port="${port:-3000}"
   setup_dirs
   ensure_identity
   check_and_lock_region_ip

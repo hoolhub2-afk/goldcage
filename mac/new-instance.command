@@ -6,7 +6,6 @@ cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=lib-instance.sh
 . mac/lib-instance.sh
 
-first_run_default
 name="${1:-}"
 if [ -z "$name" ]; then
   echo "【新建实例】"

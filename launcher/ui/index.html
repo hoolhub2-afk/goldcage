@@ -422,6 +422,7 @@ pre { white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 12
   <div id="docker" class="surface notice row between" hidden>
     <p class="warn" id="dockerText">Docker 未运行，请先启动 Docker Desktop，再启动环境。</p>
     <button class="primary" id="startDocker" data-act="start-docker" hidden>启动 Docker</button>
+    <button class="primary" id="installWsl" data-act="install-wsl" hidden>安装 WSL 2</button>
     <button data-act="refresh">重新检测</button>
   </div>
   <div class="row between section-head">
@@ -650,6 +651,48 @@ function sameRows(previous, next) {
 let dockerStartedAt = 0;
 const dockerStarting = () => Date.now() - dockerStartedAt < 180000;
 
+// Windows 上 Docker 依赖 WSL 2：点过安装后的 10 分钟内显示等待提示
+let wslStartedAt = 0;
+
+async function installWsl(button) {
+  button.disabled = true;
+  try {
+    await api("/api/install-wsl", {});
+    wslStartedAt = Date.now();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+  await loadState();
+}
+
+// 直接给出对应机型的安装包，省得在官网英文页面里挑
+function dockerDownload(docker) {
+  const file = state.os === "windows"
+    ? `win/main/${docker.arch}/Docker%20Desktop%20Installer.exe` : `mac/main/${docker.arch}/Docker.dmg`;
+  return `<a href="https://desktop.docker.com/${file}" target="_blank" rel="noopener noreferrer">下载 Docker Desktop</a>`;
+}
+
+function dockerNotice(docker, missing) {
+  if (docker.wsl === "novirt") return "这台电脑没有打开虚拟化，Docker 无法运行。请重启电脑进入 BIOS，打开 Intel VT-x（AMD 电脑叫 SVM），再回来继续。";
+  if (docker.wsl === "missing") {
+    if (Date.now() - wslStartedAt < 600000) return "正在安装 WSL 2。请在系统弹窗里点「是」，等新窗口显示装好后重启电脑。";
+    return missing
+      ? `这台电脑还缺两样东西：WSL 2（Windows 组件）和 Docker Desktop。先点「安装 WSL 2」，再${dockerDownload(docker)}并安装，最后重启一次电脑。`
+      : "Docker 要靠 WSL 2 才能运行，这台电脑还没有装。点「安装 WSL 2」，装好后重启电脑。";
+  }
+  if (docker.wsl === "reboot") {
+    return missing
+      ? `WSL 2 已装好。接着${dockerDownload(docker)}并安装，然后重启电脑，再打开 GoldCage。`
+      : "WSL 2 已装好，重启电脑后生效。重启后再打开 GoldCage 继续。";
+  }
+  if (missing) return `还没有安装 Docker Desktop。${dockerDownload(docker)}，安装时保持默认选项，装好并打开后，这里会自动识别。`;
+  return docker.starting || dockerStarting()
+    ? "正在启动 Docker，通常需要一两分钟。第一次打开时，请在 Docker 窗口里同意使用条款；登录可以跳过。等了几分钟还没好，请看 Docker 窗口里有没有报错。"
+    : "Docker 已安装，但还没有运行。";
+}
+
 async function startDocker(button) {
   button.disabled = true;
   try {
@@ -747,17 +790,17 @@ function renderState(previous) {
   const spec = docker.running ? `${docker.ncpu} 核 ${docker.mem_gb} GB` : missing ? "未安装" : "未运行";
   const image = docker.image_ready ? "镜像已就绪" : "首次启动时自动构建";
   $("system").textContent = `${os} · Docker ${spec} · ${image}`;
-  $("headline").textContent = missing ? "先安装 Docker，再创建环境"
+  const wsl = docker.wsl || "ready";
+  $("headline").textContent = wsl === "novirt" ? "先打开电脑的虚拟化功能"
+    : wsl === "reboot" && !missing ? "重启电脑后继续"
+    : missing || wsl === "missing" ? "先装好 Docker，再创建环境"
     : !docker.running ? "先启动 Docker，再打开环境"
     : !summary.total ? "创建你的第一套环境"
     : summary.running ? `${summary.running} 套环境正在运行` : "环境都已停止，随时可以启动";
   $("docker").hidden = docker.running;
-  $("dockerText").innerHTML = missing
-    ? `还没有安装 Docker Desktop。<a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener noreferrer">前往官网下载</a>，装好并打开后，这里会自动识别。${state.os === "windows" ? "安装时请保持勾选 WSL 2。" : ""}`
-    : dockerStarting()
-      ? "正在启动 Docker，通常需要一两分钟。第一次打开时，请在 Docker 窗口里同意使用条款；登录可以跳过。"
-      : "Docker 已安装，但还没有运行。";
-  $("startDocker").hidden = missing || dockerStarting();
+  $("dockerText").innerHTML = dockerNotice(docker, missing);
+  $("startDocker").hidden = missing || wsl !== "ready" || docker.starting || dockerStarting();
+  $("installWsl").hidden = wsl !== "missing" || Date.now() - wslStartedAt < 600000;
   $("count").textContent = `${summary.running} 个运行中，共 ${summary.total} 个`;
   $("filters").hidden = instances.length < 5;
   if ($("filters").hidden) resetFilter();
@@ -877,10 +920,6 @@ function primaryLabel(act) {
   return act === "start" ? icon("play") + "启动" : icon("desktop") + "打开桌面";
 }
 
-function canDelete(item) {
-  return !running(item) && !item.is_external && item.name !== "default";
-}
-
 function renderCard(item, index) {
   const id = keyOf(item);
   const attrs = `data-id="${esc(id)}"`;
@@ -918,8 +957,8 @@ function renderCard(item, index) {
         <div role="menu" class="menu" id="menu-${index}" aria-label="更多操作" hidden>
           ${live ? entry("open-here", "desktop", "在当前窗口打开") + entry("edit-outlet", "switch", "更换出口") : ""}
           ${entry("rename", "edit", "改名")}
-          ${live ? entry("box-check", "shield", "防漏自检") + entry("stop", "stop", "停止") : ""}
-          ${canDelete(item) ? '<hr role="separator">' + entry("delete", "trash", "删除", true) : ""}
+          ${live ? entry("box-check", "shield", "防漏自检") + entry("restart", "refresh", "重启桌面") + entry("stop", "stop", "停止") : ""}
+          <hr role="separator">${entry("delete", "trash", "删除环境", true)}
         </div>
       </div>
       <dl id="details-${index}" class="pair details" ${open ? "" : "hidden"}>${details(item)}</dl>
@@ -1230,12 +1269,37 @@ function stopDialog(trigger, item) {
   });
 }
 
+// 先停止再启动：启动时会重新核验出口 IP，核验没通过会弹窗询问
+function restartDialog(trigger, item) {
+  modal(trigger, {
+    title: "重启桌面",
+    body: `<strong>${esc(titleOf(item))}</strong><p>正在运行的 Claude 任务会中断，登录状态和文件会保留。</p>`,
+    ok: "重启",
+    focusCancel: true,
+    submit: dialog => commit(dialog, "正在重启…", () => withBusy(item, "正在重启…", async () => {
+      const result = await action(item, "restart");
+      dialog.dismiss();
+      watchTask(result.task_id, keyOf(item), titleOf(item));
+    }))
+  });
+}
+
 function deleteDialog(trigger, item) {
-  if (!canDelete(item)) return;
+  if (item.is_external) {
+    modal(trigger, {
+      title: "请到原来的文件夹里删除",
+      body: `<p>「${esc(titleOf(item))}」是用另一个文件夹里的 GoldCage 创建的，这里只能打开和管理它。
+        请到创建它的那个文件夹，双击最外层的启动器，在那里删除。</p>`,
+      ok: "知道了",
+      submit: dialog => dialog.dismiss()
+    });
+    return;
+  }
   const dialog = modal(trigger, {
     title: "永久删除环境",
     body: `<p>删除「${esc(titleOf(item))}」会永久删除数据卷 <span class="mono">${esc(item.data_volume)}</span>
       及其中的文件和登录状态。此操作无法撤销。</p>
+      ${running(item) ? '<p class="warn">这套环境正在运行，删除时会先关闭它。</p>' : ""}
       ${field("deleteName", `输入标识「${esc(item.name)}」确认删除`, "", "autofocus")}`,
     ok: "删除",
     destructive: true,
@@ -1502,23 +1566,11 @@ function outletDialog(trigger, item = null) {
         item ? withBusy(item, running(item) ? "正在切换出口…" : "正在保存…", persist) : persist());
     }
 
-    if (lastCheck?.claude_supported !== false) return apply();
-    modal(save, {
-      title: "地区风险提醒",
-      body: '<p class="warn">该地区不受 Claude 支持，可能导致无法登录或封号</p>',
-      cancel: "返回修改",
-      ok: "仍然保存",
-      focusCancel: true,
-      destructive: true,
-      async submit(warning) {
-        warning.dismiss();
-        try {
-          await apply();
-        } catch (err) {
-          formError(dialog, err.message);
-        }
-      }
-    });
+    // 不支持的地区启动时一定会被拦下，所以不提供「仍然保存」
+    if (lastCheck?.claude_supported === false) {
+      throw new Error("Claude 不支持该出口所在的地区，用它启动会被拦下。请换一个节点或端口，重新检测后再保存。");
+    }
+    return apply();
   }
 }
 
@@ -1572,7 +1624,7 @@ function riskContent(item, result) {
       <span>${esc(tz && tz !== "auto" ? tz : "时区未知")}</span>
     </div>`;
   return `
-    <p class="warn">当前出口 IP 与锁定记录不一致，请核对后再打开。</p>
+    <p class="warn">${result.locked_ip || item.locked_ip ? "当前出口 IP 与锁定记录不一致，请核对后再继续。" : "当前出口所在地区与这套环境锁定的地区不一致，请核对后再继续。"}</p>
     <div class="pair">
       ${column("原锁定 IP", result.locked_ip || item.locked_ip, prior, item.timezone)}
       ${column("当前 IP", result.current_ip, current, result.current_tz)}
@@ -1612,14 +1664,62 @@ function riskDialog(trigger, item, result, sameWindow) {
   };
 }
 
+// 启动被出口核验拦下时，脚本会在日志里留一行 GC_BLOCKED|原因|锁定 IP|当前 IP|国家|城市|时区
+function parseBlocked(log) {
+  const line = log.match(/^GC_BLOCKED\|(.*)$/m);
+  if (!line) return null;
+  const [reason, locked_ip, current_ip, current_country, current_city, current_tz] = line[1].trim().split("|");
+  return { reason, locked_ip, current_ip, current_country, current_city, current_tz };
+}
+
+async function noOpenDialog() {
+  let foreground;
+  while ((foreground = document.querySelector("dialog[open]"))) {
+    await new Promise(resolve => foreground.addEventListener("close", resolve, { once: true }));
+  }
+}
+
+function startBlockedDialog(item, result) {
+  const trigger = findControl(keyOf(item), "more");
+  const accept = result.reason === "ip_changed";
+  const retry = result.reason === "probe_failed";
+  const dialog = modal(trigger, {
+    title: "环境没有启动",
+    wide: true,
+    body: `
+      <div class="row guard">
+        <div class="art stop" aria-hidden="true"></div>
+        <div class="stack"><strong>${esc(titleOf(item))}</strong>${riskContent(item, result)}</div>
+      </div>`,
+    cancel: "暂不启动",
+    focusCancel: true,
+    extra: accept || retry ? '<button type="button" id="changeOutlet">更换出口</button>' : "",
+    ok: accept ? "接受新 IP 并启动" : retry ? "重新启动" : "更换出口",
+    destructive: accept,
+    submit(dialog) {
+      if (!accept && !retry) {
+        dialog.dismiss();
+        outletDialog(trigger, item);
+        return;
+      }
+      return commit(dialog, "正在启动…", () => withBusy(item, "正在启动…", async () => {
+        const response = await action(item, "start", accept ? { accept_ip: result.current_ip } : {});
+        dialog.dismiss();
+        if (response.task_id) watchTask(response.task_id, keyOf(item), titleOf(item));
+      }));
+    }
+  });
+  if (accept || retry) $("changeOutlet").onclick = () => {
+    dialog.dismiss();
+    outletDialog(trigger, item);
+  };
+}
+
 async function verifyDesktop(trigger, item, sameWindow) {
   await withBusy(item, "正在核验出口…", async () => {
     const result = await action(item, "open", { same_window: sameWindow });
     // 核验期间用户可能打开了另一套环境的表单，避免弹窗重叠或跳转丢失输入。
-    let foreground;
-    while ((foreground = document.querySelector("dialog[open]"))) {
-      await new Promise(resolve => foreground.addEventListener("close", resolve, { once: true }));
-    }
+    await noOpenDialog();
     if (result.blocked) riskDialog(trigger, item, result, sameWindow);
     else await openDesktop(trigger, item, result.url || item.url, sameWindow);
   });
@@ -1725,11 +1825,13 @@ async function pollTask(task) {
     const result = await api(`/api/task?id=${encodeURIComponent(task.id)}`);
     task.failures = 0;
     task.log = cleanLog(result.log);
+    task.blocked = parseBlocked(task.log);
+    task.log = task.log.replace(/^GC_BLOCKED\|.*\n?/gm, "");
     task.status = "正在启动…";
     if (!result.running) {
       task.done = true;
       task.failed = result.exit_code !== 0;
-      task.status = task.failed ? `失败（退出码 ${result.exit_code}）` : "已完成";
+      task.status = !task.failed ? "已完成" : task.blocked ? "已拦截，没有启动" : `失败（退出码 ${result.exit_code}）`;
     }
   } catch (err) {
     if (reloading) return;
@@ -1752,6 +1854,11 @@ async function pollTask(task) {
   if (task.done) {
     setBusy(task.env, "");
     await loadState();
+    if (task.failed && task.blocked) {
+      await noOpenDialog();
+      const item = state?.instances.find(entry => keyOf(entry) === task.env);
+      if (item && !running(item) && !busy.has(task.env)) startBlockedDialog(item, task.blocked);
+    }
   } else {
     setTimeout(() => pollTask(task), 1000);
   }
@@ -1794,6 +1901,7 @@ async function dispatch(button) {
   if (act === "refresh") return loadState(true);
   if (act === "new") return outletDialog(button);
   if (act === "start-docker") return startDocker(button);
+  if (act === "install-wsl") return installWsl(button);
   if (act === "about") return aboutDialog(button);
   if (act === "adopt") return adoptDialog(button, id);
   if (act === "clear") {
@@ -1828,6 +1936,7 @@ async function dispatch(button) {
     case "rename": return renameDialog(trigger, item);
     case "delete": return deleteDialog(trigger, item);
     case "stop": return stopDialog(trigger, item);
+    case "restart": return restartDialog(trigger, item);
     case "box-check": return checkDialog(trigger, item);
     case "open-here":
     case "open-win": return verifyDesktop(trigger, item, act === "open-here");

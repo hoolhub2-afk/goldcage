@@ -211,21 +211,6 @@ sub get_project_prefix {
     return 'goldcage';
 }
 
-sub is_port_open {
-    my ($prt) = @_;
-    my $s = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1',
-        PeerPort => int($prt),
-        Proto    => 'tcp',
-        Timeout  => 0.35,
-    );
-    return 0 unless $s;
-    # macOS 自带的 Perl 设了 Timeout 后，连接被拒绝也会返回对象，要再确认真的连上了
-    my $ok = $s->peername ? 1 : 0;
-    close($s);
-    return $ok;
-}
-
 sub parse_singbox_summary {
     my ($sb_path) = @_;
     return ('', '', '') unless f_exists($sb_path);
@@ -335,10 +320,8 @@ sub build_instance_record {
     my $cenv = ($dinfo && $dinfo->{cenv}) ? $dinfo->{cenv} : {};
 
     my $prt = int($env->{DESKTOP_PORT} || ($dinfo && $dinfo->{host_port}) || $def_port_fallback);
-    my $running = 0;
-    if ($docker_running) {
-        $running = ($dinfo && $dinfo->{running}) ? 1 : (is_port_open($prt) ? 1 : 0);
-    }
+    # 只看自己的容器：端口有响应可能是别的程序占着
+    my $running = ($docker_running && $dinfo && $dinfo->{running}) ? 1 : 0;
 
     my $sb_abs = '';
     if ($env->{SINGBOX_CONFIG}) {
@@ -436,10 +419,21 @@ sub build_instance_record {
     };
 }
 
-# .env 不存在，或还是从模板原样复制的，说明默认环境从没配置过
+# .env 不存在，或还是从模板原样复制的（LICENSE_KEY 不算），说明默认环境从没配置过
 sub env_untouched {
     return 1 unless f_exists("$ROOT/.env");
-    return f_exists("$ROOT/.env.example") && read_file_utf8("$ROOT/.env") eq read_file_utf8("$ROOT/.env.example") ? 1 : 0;
+    return 0 unless f_exists("$ROOT/.env.example");
+    my @t = map { my $x = read_file_utf8("$ROOT/$_"); $x =~ s/^#?LICENSE_KEY=[^\n]*\n?//mg; $x =~ s/\s+\z//; $x } ('.env', '.env.example');
+    return $t[0] eq $t[1] ? 1 : 0;
+}
+
+# 和 mac/lib-instance.sh 的 default_configured 同一套标准（容器由调用处判断）
+sub default_configured {
+    return 1 if f_exists("$ROOT/proxy/sing-box.json");
+    my ($env, $tpl) = (read_env_map("$ROOT/.env"), read_env_map("$ROOT/.env.example"));
+    return 1 if length($env->{PROXY_NODE_URL} // '');
+    my $vol = $env->{DATA_VOLUME} // '';
+    return (length($vol) && $vol ne ($tpl->{DATA_VOLUME} // '')) ? 1 : 0;
 }
 
 sub build_state {
@@ -451,8 +445,9 @@ sub build_state {
         run_bash_capture("cd " . shell_quote($ROOT) . " && cp .env.example .env && chmod 600 .env");
     }
 
-    my ($d_rc, $d_out) = run_bash_capture("docker info --format '{{.NCPU}}|{{.MemTotal}}' 2>/dev/null");
-    my $docker_running = ($d_rc == 0 && $d_out =~ /^\d+\|\d+/) ? 1 : 0;
+    my ($d_rc, $d_out) = run_bash_capture(q{perl -e 'my $p = fork; exec @ARGV if !$p; $SIG{ALRM} = sub { kill 9, $p; exit 124 }; alarm 5; waitpid $p, 0; exit $? >> 8' docker info --format '{{.NCPU}}|{{.MemTotal}}' 2>/dev/null});
+    # 限时 5 秒（写法同 lib-instance.sh 的 docker_ready）：Docker 启动过程中 docker info 可能一直不返回。没启动时也可能正常返回，内容是 0|0
+    my $docker_running = ($d_rc == 0 && $d_out =~ /^[1-9]\d*\|\d+/) ? 1 : 0;
     my $docker_installed = ($docker_running || docker_installed()) ? 1 : 0;
     my ($ncpu, $mem_gb) = (0, 0);
     if ($docker_running && $d_out =~ /^(\d+)\|(\d+)/) {
@@ -494,9 +489,9 @@ sub build_state {
         $seen_projects{claudebox} = 1 if $nm eq 'default' && $discovered->{claudebox};
 
         my $ef = ($nm eq 'default') ? "$ROOT/.env" : "$ROOT/instances/$nm/.env";
-        my $other_real = scalar(grep { !$seen_projects{$_} } keys %$discovered);
+        my $other_real = $#local_names + scalar(grep { !$seen_projects{$_} } keys %$discovered);
         # 全新下载、还没配置过：默认环境并不存在，不显示它，让页面引导「新建环境」（点它的「启动」只会报错）
-        if ($nm eq 'default' && !f_exists("$ROOT/proxy/sing-box.json") && !$dinfo && ($other_real > 0 || env_untouched())) {
+        if ($nm eq 'default' && !default_configured() && !$dinfo && ($other_real > 0 || env_untouched())) {
             next;
         }
 
@@ -549,7 +544,9 @@ sub build_state {
         author_mode    => $is_author,
         docker         => {
             installed   => ($docker_installed ? JSON::PP::true : JSON::PP::false),
+            starting    => ($d_rc == 124 ? JSON::PP::true : JSON::PP::false),
             running     => ($docker_running ? JSON::PP::true : JSON::PP::false),
+            arch        => (`sysctl -n hw.optional.arm64 2>/dev/null` =~ /1/ ? 'arm64' : 'amd64'),
             ncpu        => $ncpu,
             mem_gb      => $mem_gb,
             image_ready => ($image_ready ? JSON::PP::true : JSON::PP::false),
@@ -589,7 +586,7 @@ sub generate_unique_slug {
     my ($input) = @_;
     $input //= '';
     $input =~ s/^\s+|\s+$//g;
-    my ($rc, $out) = run_bash_capture("cd " . shell_quote($ROOT) . " && . mac/lib-instance.sh && docker info >/dev/null 2>&1 && printf 'SLUG=%s\\n' \"\$(pick_instance_name " . shell_quote($input) . ")\"");
+    my ($rc, $out) = run_bash_capture("cd " . shell_quote($ROOT) . " && . mac/lib-instance.sh && docker_ready && printf 'SLUG=%s\\n' \"\$(pick_instance_name " . shell_quote($input) . ")\"");
     return ($rc == 0 && $out =~ /^SLUG=([a-z0-9][a-z0-9-]*)$/m) ? $1 : '';
 }
 
@@ -761,7 +758,7 @@ sub handle_create {
     }
 
     my $task_cmd = "set -e; cd " . shell_quote($ROOT) . "; "
-                 . "export AUTO_DEPLOY=1 NO_BROWSER=0; "
+                 . "export AUTO_DEPLOY=1 NO_BROWSER=0 GC_PANEL=1; "
                  . ". mac/lib-instance.sh; ensure_docker; start_instance " . shell_quote($name);
     my $tid = start_async_task($task_cmd);
     return { ok => JSON::PP::true, name => $name, display_name => $raw_title, task_id => $tid };
@@ -843,6 +840,7 @@ sub handle_update_outlet {
             . "if [ " . shell_quote($inst) . " = default ] && [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; chmod 600 .env; fi; "
             . "instance_use " . shell_quote($inst) . "; "
             . "PROJECT=" . shell_quote($t->{project}) . "; "
+            . "old_spec=\"\$(current_proxy_env_spec)\"; "
             . "set_env BOX_NOTE " . shell_quote($note) . "; ";
     if (defined($disp) && length($disp)) {
         $disp =~ s/[\r\n]+/ /g;
@@ -859,6 +857,8 @@ sub handle_update_outlet {
           . "    cur_tz=\$(get_env BOX_TZ); "
           . "    if [ -n \"\$cur_tz\" ] && [ \"\$cur_tz\" != auto ]; then set_env BOX_LOCKED_IP \"\$PROBED_IP\"; fi; "
           . "  fi; "
+          # 停着的环境换了出口：旧 IP 不再作数，下次启动按新出口重新锁定（地区和原来不一致时仍会先询问）
+          . "elif [ \"\$(current_proxy_env_spec)\" != \"\$old_spec\" ]; then set_env BOX_LOCKED_IP ''; "
           . "fi";
 
     my ($rc, $out) = run_bash_capture($upd);
@@ -878,10 +878,15 @@ sub handle_action {
     my $dprt = $t->{desktop_port} || ($proj =~ /^goldcage-author/ ? 3317 : 3000);
     my $act  = $body->{action} // '';
 
-    if ($act eq 'start') {
+    if ($act eq 'start' || $act eq 'restart') {
+        # 重启 = 先停止再走一遍启动流程（会重新核验出口 IP），已打开的桌面窗口直接刷新，不再多开一个
+        my $stop = $act eq 'restart'
+            ? "echo '正在停止...'; ( instance_use " . shell_quote($inst) . "; PROJECT=" . shell_quote($proj) . "; dc stop ); export GC_REUSE_WINDOW=1; " : '';
+        # 用户在弹窗里确认接受的新出口 IP
+        my $accept = ($body->{accept_ip} // '') =~ /^([0-9A-Fa-f.:]+)$/ ? $1 : '';
         my $task_cmd = "set -e; cd " . shell_quote($wdir) . "; "
-                     . "export AUTO_DEPLOY=1 NO_BROWSER=0; "
-                     . ". mac/lib-instance.sh; ensure_docker; "
+                     . "export AUTO_DEPLOY=1 NO_BROWSER=0 GC_PANEL=1 GC_ACCEPT_IP=" . shell_quote($accept) . "; "
+                     . ". mac/lib-instance.sh; ensure_docker; " . $stop
                      . "if [ " . shell_quote($inst) . " = default ] && [ ! -f proxy/sing-box.json ]; then sync_outlet_from_env; fi; "
                      . "start_instance " . shell_quote($inst);
         my $tid = start_async_task($task_cmd);
@@ -986,12 +991,19 @@ sub handle_action {
     }
 
     if ($act eq 'delete') {
-        return { ok => JSON::PP::false, error => '默认或跨目录既有环境不支持在此直接删除' } if $t->{is_ext} || $inst eq 'default';
+        return { ok => JSON::PP::false, error => '其他安装目录的环境不支持在此直接删除' } if $t->{is_ext};
         return { ok => JSON::PP::false, error => '环境名校验不一致' } if ($body->{confirm_name} // '') ne $inst;
-        my $del = "set -e; cd " . shell_quote($wdir) . "; . mac/lib-instance.sh; instance_use " . shell_quote($inst) . "; "
+        my $del = "set -e; cd " . shell_quote($wdir) . "; . mac/lib-instance.sh; instance_use " . shell_quote($inst) . "; PROJECT=" . shell_quote($proj) . "; "
+                . "docker_ready || { echo '请先启动 Docker，再删除环境'; exit 1; }; "
                 . "vol=\$(get_env DATA_VOLUME); dc down >/dev/null 2>&1 || true; "
-                . "[ -n \"\$vol\" ] && docker volume rm \"\$vol\" >/dev/null 2>&1 || true; "
-                . "rm -rf " . shell_quote("$wdir/instances/$inst");
+                # 容器或数据卷没删掉时不能删配置，否则剩下的东西就没有入口可管了
+                . "[ -z \"\$(docker ps -aq --filter label=com.docker.compose.project=\$PROJECT)\" ] || { echo '容器没有关闭成功，环境没有删除，请重试'; exit 1; }; "
+                . "if [ -n \"\$vol\" ] && docker volume inspect \"\$vol\" >/dev/null 2>&1; then docker volume rm \"\$vol\" >/dev/null || { echo '数据卷正在被占用，环境没有删除'; exit 1; }; fi; "
+                . ($inst eq 'default'
+                    # 默认环境的配置在项目根目录：恢复成没配置过的样子，只保留 LICENSE_KEY
+                    ? "key=\$(get_env LICENSE_KEY); rm -f .env proxy/sing-box.json proxy/.proxy-applied; "
+                      . "if [ -n \"\$key\" ]; then cp .env.example .env; chmod 600 .env; set_env LICENSE_KEY \"\$key\"; fi"
+                    : "rm -rf " . shell_quote("$wdir/instances/$inst"));
         my ($rc, $out) = run_bash_capture($del);
         return $rc == 0 ? { ok => JSON::PP::true } : { ok => JSON::PP::false, error => $out };
     }

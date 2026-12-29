@@ -50,12 +50,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-first_run_default
 ensure_docker
+first_run_default "$NAME"
 if [ -n "$NAME" ]; then
   PICKED="$NAME"
 elif [ "${#CLAUDE_ARGS[@]}" -gt 0 ] || [ ! -t 0 ]; then
-  PICKED="default"
+  PICKED="$(instance_list | head -n1)"
 else
   instance_pick ""
 fi

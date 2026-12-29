@@ -45,9 +45,10 @@
 当你（AI Agent）收到用户部署 GoldCage 的请求时，**请使用项目内置的非交互 `--auto` / `-Auto` 模式**（严禁直接无参运行交互式的 `start.command` 或 `start.bat`，否则会在终端等待键盘输入挂起）：
 
 1. **前置检查与克隆仓库**：
-   - 确认本机已安装 **Docker Desktop**（未安装则提示用户先安装 Docker Desktop；已安装但未启动时，`--auto` 脚本会自动拉起 Docker Desktop）。
+   - 确认本机已安装 **Docker Desktop**（未安装则提示用户先安装 Docker Desktop；已安装但未启动时，`--auto` 脚本会自动拉起 Docker Desktop）。Windows 还需要 WSL 2：脚本提示没有装时，在管理员 PowerShell 里运行 `wsl --install --no-distribution`，并提醒用户重启电脑。
    - 若当前不在仓库目录内，克隆到用户代码目录（macOS 推荐 `~/code/goldcage`，Windows 推荐 `D:/code/goldcage` 或 `~/code/goldcage`）：
      `git clone https://github.com/jidouqie/goldcage.git && cd goldcage`
+   - **本机已有环境时不会重复新建**：如果用户已经用启动器建过环境（没有默认环境），`--auto` / `-Auto` 会直接启动已有的那一套，并保持它原来的出口设置。只有用户明确要另建一套时，才在命令末尾加 `default`（Windows 加 `-Instance default`）。
 2. **执行一键非交互全自动部署（支持本机代理端口 & 独立 VPN 节点/订阅直连两种模式）**：
    - 若用户提供了**自建 VPN 节点链接或订阅链接**（`vless://`、`hy2://`、`trojan://`、`vmess://`、`ss://`、`https://...`），优先用 `--node` / `-Node`（容器独立直连，不依赖本机任何 VPN）；否则默认自动扫描本机代理端口：
    - **macOS**：
@@ -57,7 +58,7 @@
      # 方式 2（零本机 VPN 依赖 / 多开独立 IP）：直接导入独立 VPN 节点或订阅链接
      ./mac/start.command --auto --node "<vless://或hy2://或https://订阅链接>"
      ```
-     *（注：构建桌面镜像首次约需 5–20 分钟，请调高命令超时时间等待其完成；若未扫到本机代理端口，可向用户询问「提供自建 VPN 节点/订阅链接，或本机代理端口号」后用 `--node` 或 `--proxy` 重跑；纯隔离模式加 `--pure-isolation`。）*
+     *（注：构建桌面镜像首次约需 10–30 分钟，请调高命令超时时间等待其完成；若未扫到本机代理端口，可向用户询问「提供自建 VPN 节点/订阅链接，或本机代理端口号」后用 `--node` 或 `--proxy` 重跑；纯隔离模式加 `--pure-isolation`。）*
    - **Windows 10/11（PowerShell）**：
      ```powershell
      # 方式 1（默认）：自动探测本机代理端口（或指定 -Proxy 7890）
@@ -69,9 +70,9 @@
    - **异常阻断处理**：若脚本输出 `🚨 严重警告：检测到当前代理出口 IP 属于 Claude 官方不受支持的地区`（如 `CN`、`HK`、`MO`、`RU` 等）并退出，**严禁绕过检查**，请立即告知用户更换受支持地区节点（美国、新加坡、英国、日本、欧盟等）或开启本机代理全局模式后再重跑。
 3. **运行自检并向用户交付结果**：
    - 部署成功后执行一次完整自检：
-     `docker compose exec -T -u root desktop /usr/local/bin/box-check`
+     脚本最后会打印「自检命令」，原样执行即可（默认环境是 `docker compose exec -T -u root desktop /usr/local/bin/box-check`）。
    - 若 macOS 宿主机因未开启「系统设置 → 通用 → 共享 → 远程登录」暂未接通 `hostrun`，提醒用户开启该开关后双击 `mac/hostrun.command` 即可一键接通。
-   - 向用户汇报：① 网页桌面地址 `http://127.0.0.1:3000`（建议用 Chrome 或 Edge 打开）；② 本机原生终端直连 CLI 入口 `mac/claude.command`（或 `windows\claude.bat`）；③ 锁定的出口 IP、国家与时区自检结果；④ 启动器应用已装好：macOS 在「应用程序」里（`GoldCage.app`），Windows 在桌面和开始菜单（`GoldCage`），打开后即可管理环境并进入 Claude。
+   - 向用户汇报：① 网页桌面地址（以脚本打印的为准，默认 `http://127.0.0.1:3000`，端口被占用时会自动换一个；建议用 Chrome 或 Edge 打开）；② 本机原生终端直连 CLI 入口 `mac/claude.command`（或 `windows\claude.bat`）；③ 锁定的出口 IP、国家与时区自检结果；④ 启动器应用已装好：macOS 在「应用程序」里（`GoldCage.app`），Windows 在桌面和开始菜单（`GoldCage`），打开后即可管理环境并进入 Claude。
 
 </details>
 
@@ -172,10 +173,10 @@ goldcage/
 
 1. 下载项目：在 [GitHub 页面](https://github.com/jidouqie/goldcage) 点绿色的 **Code → Download ZIP**，解压到一个固定的文件夹（之后不要移动），也可以用 `git clone`。
 2. 双击项目最外层的 **`启动器-Mac.command`**（Mac）或 **`启动器-Windows.bat`**（Windows）。它会打开启动器窗口，并把 GoldCage 装进本机应用，以后直接点 GoldCage 图标即可。
-3. 按启动器的提示操作：没装 Docker 会给出下载入口，没运行可以点「启动 Docker」。然后点 **「新建环境」**，填代理端口或粘贴节点链接，再点「创建并启动」。第一次要下载并构建约 6 GB 的镜像，通常需要 10–30 分钟。
+3. 按启动器的提示操作：没装 Docker 会给出对应你电脑的下载链接，没运行可以点「启动 Docker」；Windows 上缺 WSL 2 时会出现「安装 WSL 2」按钮，装好后重启一次电脑，再打开 GoldCage 继续。然后点 **「新建环境」**，填代理端口或粘贴节点链接，再点「创建并启动」。第一次要下载并构建约 6 GB 的镜像，通常需要 10–30 分钟。
 4. 环境显示「运行中」后，点 **「打开桌面」** 进入 Claude。
 
-> **第一次双击被系统拦住时**：Mac 到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」；Windows 出现蓝色提示时，点「更多信息 → 仍要运行」。
+> **第一次双击被系统拦住时**：Mac 到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」；Windows 弹出「打开文件 - 安全警告」时点「运行」，出现蓝色提示时点「更多信息 → 仍要运行」。
 
 下面几节是用脚本或命令行部署的方式，用启动器的话可以跳过。
 

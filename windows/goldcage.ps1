@@ -1,5 +1,5 @@
 ﻿# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
-# GoldCage Windows 控制脚本（由 start.bat / new-instance.bat / config.bat / rebuild.bat / hostrun.bat / claude.bat / stop.bat / check.bat 调用）
+# GoldCage Windows 控制脚本（由 start.bat / new-instance.bat / config.bat / rebuild.bat / hostrun.bat / claude.bat / stop.bat / check.bat / update.bat 调用）
 #   -Action start       ：已在运行就直接检查出口与宿主机互通并打开窗口；否则启动（支持多实例选择）
 #   -Action new-instance：新建一套独立隔离实例（独立端口、独立数据卷、独立 VPN 节点/出口 IP、独立硬件身份）
 #   -Action claude      ：直接在本机原生终端启动容器内的官方 Claude Code CLI（无需打开网页远程桌面）
@@ -9,9 +9,10 @@
 #   -Action hostrun     ：一键开启/修复 Windows OpenSSH Server、授权容器公钥并刷新 hostrun（由 hostrun.bat 调用）
 #   -Action stop        ：停止指定（或全部）实例
 #   -Action check       ：运行容器内 box-check 自检与真机信息对比
+#   -Action update      ：升级容器里的 Claude 桌面版、Claude Code 和 Chrome（由 update.bat 调用）
 #   修订：qGfMmHo-LjKCFXmV22SXjxnX
 param(
-    [ValidateSet('start', 'new-instance', 'config', 'rebuild', 'hostrun', 'claude', 'shell', 'stop', 'check')][string]$Action = 'start',
+    [ValidateSet('start', 'new-instance', 'config', 'rebuild', 'hostrun', 'claude', 'shell', 'stop', 'check', 'update')][string]$Action = 'start',
     [string]$Instance = '',
     [switch]$Auto,
     [string]$Proxy = '',
@@ -28,6 +29,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 $script:CurrentInstance = 'default'
 $script:ProjectName = 'goldcage'
+$DefaultProject = $script:ProjectName
 $EnvFile = Join-Path $Root '.env'
 $InstancesDir = Join-Path $Root 'instances'
 $RenderScript = Join-Path $Root 'proxy\render-singbox.ps1'
@@ -35,14 +37,40 @@ $script:BridgeContainer = ''
 $script:BridgeJson = ''
 $script:BridgePort = 0
 
+# 默认环境是否真的配置过：有出口配置、填过节点、认领过数据卷，或者已经有容器（与 mac/lib-instance.sh 一致）
+function Test-DefaultConfigured {
+    if (Test-Path -LiteralPath (Join-Path $Root 'proxy\sing-box.json')) { return $true }
+    $de = Join-Path $Root '.env'; $tp = Join-Path $Root '.env.example'
+    if (Test-Path -LiteralPath $de) {
+        $lines = @(Get-Content -LiteralPath $de -Encoding UTF8)
+        if (@($lines | Where-Object { $_ -match '^PROXY_NODE_URL=.' }).Count -gt 0) { return $true }
+        $vol = $lines | Where-Object { $_ -match '^DATA_VOLUME=.' } | Select-Object -Last 1
+        if ($vol -and (Test-Path -LiteralPath $tp) -and @(Get-Content -LiteralPath $tp -Encoding UTF8) -notcontains $vol) { return $true }
+    }
+    return [bool](Get-ProjectContainers $DefaultProject $true)
+}
+
+# 某个 compose 项目的容器 ID；默认环境连同改名前的 claudebox 项目一起查
+function Get-ProjectContainers([string]$Project, [bool]$WithLegacy, [string[]]$Filters = @()) {
+    $projects = @($Project); if ($WithLegacy) { $projects += 'claudebox' }
+    $extra = @(); foreach ($f in $Filters) { $extra += @('--filter', $f) }
+    foreach ($pj in $projects) { docker ps -aq --filter "label=com.docker.compose.project=$pj" @extra 2>$null }
+}
+
+# 当前环境的某个服务是否在运行。只认自己的容器：端口上有响应可能是别的程序占着
+function Test-ServiceRunning([string]$Service) {
+    return [bool](Get-ProjectContainers $script:ProjectName ($script:CurrentInstance -eq 'default') @("label=com.docker.compose.service=$Service", 'status=running'))
+}
+
+# 已有的环境。只用启动器新建过环境的人没有默认环境，这时不列 default
 function Get-InstanceList {
     $list = New-Object System.Collections.Generic.List[string]
-    $list.Add('default')
     if (Test-Path -LiteralPath $InstancesDir -PathType Container) {
         foreach ($d in (Get-ChildItem -LiteralPath $InstancesDir -Directory | Sort-Object Name)) {
             if (Test-Path -LiteralPath (Join-Path $d.FullName '.env')) { $list.Add($d.Name) }
         }
     }
+    if ($list.Count -eq 0 -or (Test-DefaultConfigured)) { $list.Insert(0, 'default') }
     return $list
 }
 
@@ -63,8 +91,8 @@ function Use-Instance([string]$Name) {
 
 function Select-Instance([string]$Given, [bool]$AllowAll = $false) {
     if ($Given) { return $Given }
-    $all = Get-InstanceList
-    if ($all.Count -le 1 -or $Auto) { return 'default' }
+    $all = @(Get-InstanceList)
+    if ($all.Count -le 1 -or $Auto) { return $all[0] }
     Write-Host ""
     Write-Host "已有实例：" -ForegroundColor Cyan
     for ($i = 0; $i -lt $all.Count; $i++) {
@@ -411,6 +439,15 @@ function Get-ConfiguredProxyAddr {
     } catch { return $null }
 }
 
+# 启动器发起的启动没有终端可以回答问题：留一行机器可读的原因，让面板弹窗询问
+function Write-PanelBlocked([string]$Reason, [string]$Ip, [string]$Cc, [string]$City, [string]$Tz) {
+    if ($env:GC_PANEL -eq '1') { Write-Host ("GC_BLOCKED|{0}|{1}|{2}|{3}|{4}|{5}" -f $Reason, (Get-EnvValue 'BOX_LOCKED_IP'), $Ip, $Cc, $City, $Tz) }
+}
+# 用户已在面板里确认接受的出口 IP；any 表示用户刚在面板里主动更换了出口
+function Test-PanelAccepted([string]$Ip) {
+    return ($env:GC_ACCEPT_IP -and ($env:GC_ACCEPT_IP -eq 'any' -or $env:GC_ACCEPT_IP -eq $Ip))
+}
+
 function Stop-AndBlockStartup([string]$Message) {
     try {
         $cid = (Invoke-Compose ps -q desktop 2>$null)
@@ -571,7 +608,7 @@ function Test-AndLockRegionIp {
     if (-not $ip -or -not $cc -or -not $tz) {
         Write-Host ""
         Write-Host "  ⚠ 警告：未能通过代理探测到当前出口 IP（代理软件可能未启动、端口未通或节点超时）！" -ForegroundColor Yellow
-        if ($Auto) { Stop-AndBlockStartup "无法验证代理出口 IP，已自动阻断启动" }
+        if ($Auto) { Write-PanelBlocked 'probe_failed'; Stop-AndBlockStartup "无法验证代理出口 IP，已自动阻断启动" }
         $ans = Read-Host "  是否仍要强制继续启动？(y/N，直接回车取消并阻断)"
         if ($ans -notmatch '^[yY]') {
             Stop-AndBlockStartup "已阻断启动，请确认代理节点正常后再试"
@@ -590,7 +627,7 @@ function Test-AndLockRegionIp {
         Write-Host "  🚨 严重警告：检测到当前代理出口 IP（$ip · $probedPlace $cnName）属于 Claude 官方不受支持的地区！" -ForegroundColor Red
         Write-Host "     （不支持地区含中国大陆 CN、香港 HK、澳门 MO、俄罗斯 RU 等，详见 anthropic.com/supported-countries）" -ForegroundColor Yellow
         Write-Host "     使用该出口极易导致无法登录或触发账号风控封禁（常见原因：选了香港节点，或代理未开全局模式导致分流直连）。" -ForegroundColor Yellow
-        if ($Auto) { Stop-AndBlockStartup "检测到不受支持的代理出口地区（$cc），已自动阻断启动。请提醒用户切换至美国、新加坡、英国、日本、欧盟等受支持地区节点并开启全局模式" }
+        if ($Auto) { Write-PanelBlocked 'unsupported_region' $ip $cc $cityLabel $tz; Stop-AndBlockStartup "检测到不受支持的代理出口地区（$cc），已自动阻断启动。请提醒用户切换至美国、新加坡、英国、日本、欧盟等受支持地区节点并开启全局模式" }
         $ans = (Read-Host "  已阻断本次启动。如你明确知晓并接受风险仍要强制打开，请输入 yes（直接回车取消）").Trim()
         if ($ans -ne 'yes') {
             Stop-AndBlockStartup "已取消启动。请切换至美国、新加坡、英国、日本、欧盟等受支持地区节点并开启全局模式后重试"
@@ -625,8 +662,11 @@ function Test-AndLockRegionIp {
             Write-Host ""
             Write-Host "  ⚠ 警告：当前代理出口位置（$ip · $probedPlace / $tz）与本实例锁定的环境（$lockedPlace / $curTz）不一致！" -ForegroundColor Yellow
             Write-Host "    （为保护账号指纹稳定，已构建好的容器内部环境 $curTz 不会被修改）" -ForegroundColor DarkGray
-            if ($Auto) { Stop-AndBlockStartup "出口城市时区（$cc / $tz）与实例锁定环境（$curCc / $curTz）不一致，已自动阻断" }
-            $ans = Read-Host "  是否接受此次出口风险并继续打开？(y/N，直接回车取消并阻断)"
+            if (Test-PanelAccepted $ip) { $ans = 'y' }
+            elseif ($Auto) {
+                Write-PanelBlocked 'ip_changed' $ip $cc $cityLabel $tz
+                Stop-AndBlockStartup "出口城市时区（$cc / $tz）与实例锁定环境（$curCc / $curTz）不一致，已自动阻断"
+            } else { $ans = Read-Host "  是否接受此次出口风险并继续打开？(y/N，直接回车取消并阻断)" }
             if ($ans -notmatch '^[yY]') {
                 Stop-AndBlockStartup "已阻断启动。请切回 $lockedPlace（$curTz）代理节点后再启动"
             }
@@ -646,8 +686,11 @@ function Test-AndLockRegionIp {
         Write-Host "    · 原锁定出口 IP：$lockedIp（锁定环境：$lockedPlace · $curTz · $curLang）" -ForegroundColor Cyan
         Write-Host "    · 当前新出口 IP：$ip（当前城市位置：$probedPlace · $tz）" -ForegroundColor Yellow
         Write-Host "    （注：若确认继续，容器内部已构建好的地区与城市时区 $curTz 仍将保持锁定不变）" -ForegroundColor DarkGray
-        if ($Auto) { Stop-AndBlockStartup "代理出口 IP 已变化（$lockedIp → $ip），已自动阻断；请在终端交互确认或切回原节点" }
-        $ans = Read-Host "  是否接受本次 IP 变更风险并继续打开？(y/N，直接回车取消并阻断)"
+        if (Test-PanelAccepted $ip) { $ans = 'y' }
+        elseif ($Auto) {
+            Write-PanelBlocked 'ip_changed' $ip $cc $cityLabel $tz
+            Stop-AndBlockStartup "代理出口 IP 已变化（$lockedIp → $ip），已自动阻断；请切回原节点，或在启动器里点「启动」并确认接受新 IP"
+        } else { $ans = Read-Host "  是否接受本次 IP 变更风险并继续打开？(y/N，直接回车取消并阻断)" }
         if ($ans -notmatch '^[yY]') {
             Stop-AndBlockStartup "已阻断启动。请切回原代理节点（$lockedIp）后再重新启动"
         }
@@ -893,7 +936,7 @@ function Open-AppWindow([string]$Browser, [string]$Url, [string]$Title) {
         for ($i = 0; $i -lt 600; $i++) {
             $wins = Get-BrowserWindows
             $hit = $wins | Where-Object { $before -notcontains $_ } | Select-Object -First 1
-            if (-not $hit -and $i -ge 100) { $hit = $wins | Where-Object { [GcWin]::Title($_) -eq $Title } | Select-Object -First 1 }
+            if (-not $hit -and $i -ge 100) { $hit = $wins | Where-Object { $t = [GcWin]::Title($_); $t -eq $Title -or $t -like '*GoldCage 金丝笼*' } | Select-Object -First 1 }
             if ($hit) { [void][GcWin]::ShowWindow($hit, 3); return }
             Start-Sleep -Milliseconds 100
         }
@@ -989,23 +1032,56 @@ function Check-DockerResources {
     } catch { }
 }
 
+# Docker 启动过程中 docker info 可能一直不返回，必须限时，否则界面会卡死。
+# 返回「核数|内存字节」；没启动返回空串；超时返回 starting
+function Get-DockerInfo([int]$TimeoutMs = 5000) {
+    $cmd = Get-Command docker.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd) { return '' }
+    $psi = New-Object Diagnostics.ProcessStartInfo $cmd.Source, 'info --format "{{.NCPU}}|{{.MemTotal}}"'
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    try {
+        $p = [Diagnostics.Process]::Start($psi)
+        if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { }; return 'starting' }
+        $out = $p.StandardOutput.ReadToEnd().Trim()
+        # Docker 没启动时也可能正常返回，内容是 0|0
+        if ($p.ExitCode -eq 0 -and $out -match '^[1-9]\d*\|\d+$') { return $out }
+    } catch { }
+    return ''
+}
+
+# Docker 也可以改用 Hyper-V 运行（专业版系统可选），这种情况不需要 WSL 2
+function Test-DockerHyperV {
+    foreach ($f in 'settings-store.json', 'settings.json') {
+        $p = Join-Path $env:APPDATA "Docker\$f"
+        if ((Test-Path -LiteralPath $p) -and (Get-Content -LiteralPath $p -Raw) -match '"wslEngineEnabled"\s*:\s*false') { return $true }
+    }
+    return $false
+}
+
 function Ensure-Docker {
-    if (Get-Command docker -ErrorAction SilentlyContinue) {
-        docker info *> $null
-        if ($LASTEXITCODE -eq 0) { Check-DockerResources; return }
+    if ((Get-DockerInfo) -match '\|') { Check-DockerResources; return }
+    # 默认装给所有用户，也可以只装给当前用户
+    $exe = @("$env:ProgramFiles\Docker\Docker\Docker Desktop.exe", "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe") |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $exe -and -not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Fail "未检测到 Docker Desktop，请先安装 Docker Desktop（https://www.docker.com/products/docker-desktop/）后重试"
     }
-    $exe = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
-    if (-not (Test-Path -LiteralPath $exe) -and -not (Get-Command docker -ErrorAction SilentlyContinue)) {
-        Fail "未检测到 Docker Desktop，请先安装 Docker Desktop（https://www.docker.com/products/docker-desktop/）并开启 WSL 2 后重试"
+    if ($exe -and -not (Test-DockerHyperV) -and -not (Test-Path -LiteralPath "$env:ProgramFiles\WSL\wsl.exe") -and
+        -not (Get-AppxPackage MicrosoftCorporationII.WindowsSubsystemForLinux -ErrorAction SilentlyContinue)) {
+        Fail "Docker 要靠 WSL 2 才能运行，这台电脑还没有装。请打开启动器点「安装 WSL 2」，或在管理员 PowerShell 里运行 wsl --install --no-distribution，然后重启电脑再试"
     }
-    Write-Host "正在启动 Docker Desktop..."
-    if (Test-Path -LiteralPath $exe) { Start-Process $exe }
+    # 刚装完 Docker 时，当前窗口的 PATH 里还没有 docker 命令
+    if ($exe -and -not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        $env:PATH = "$env:PATH;$(Join-Path (Split-Path -Parent $exe) 'resources\bin')"
+    }
+    Write-Host "正在启动 Docker Desktop...（第一次打开时，请在 Docker 窗口里同意使用条款）"
+    if ($exe) { Start-Process $exe }
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Seconds 2
-        docker info *> $null
-        if ($LASTEXITCODE -eq 0) { Check-DockerResources; return }
+        if ((Get-DockerInfo) -match '\|') { Check-DockerResources; return }
     }
-    Fail "Docker 没有启动成功，请手动打开 Docker Desktop 后重试"
+    Fail "Docker 没有启动成功。请看一下 Docker 窗口里的提示（常见原因：还没同意条款、需要重启电脑、BIOS 里没开虚拟化），处理后重试"
 }
 
 # 读取 Windows 真实屏幕物理分辨率与缩放比（通过 gdi32 GetDeviceCaps DESKTOPHORZRES / HORZRES 读取，
@@ -1535,6 +1611,25 @@ function New-GoldCageInstance([string]$Name) {
 }
 
 # ---------- 启动 ----------
+# 端口被别的程序占着时：还没建过容器就换一个空闲端口；已经在用的环境不擅自换端口，直接说明被谁占用
+function Resolve-PortConflict {
+    $port = Get-EnvValue 'DESKTOP_PORT'; if (-not $port) { $port = '3000' }
+    if ((Test-ServiceRunning 'net') -or -not (Test-PortLocal ([int]$port))) { return }
+    $owner = ''
+    try {
+        $opid = (Get-NetTCPConnection -State Listen -LocalPort ([int]$port) -ErrorAction Stop | Select-Object -First 1).OwningProcess
+        $owner = (Get-Process -Id $opid -ErrorAction Stop).ProcessName
+    } catch { }
+    $by = if ($owner) { "（$owner）" } else { '' }
+    if (-not (Get-ProjectContainers $script:ProjectName ($script:CurrentInstance -eq 'default'))) {
+        $new = Get-FreeDesktopPort
+        Set-EnvValue 'DESKTOP_PORT' "$new"
+        Write-Host "  端口 $port 正被其他程序占用$by，已改用端口 $new" -ForegroundColor Yellow
+        return
+    }
+    Fail "端口 $port 正被其他程序占用$by，环境没有启动。请先关闭占用它的程序；或者把 $($script:EnvFile) 里的 DESKTOP_PORT 改成别的端口，再重新启动"
+}
+
 function Start-Box([bool]$OpenBrowser = $true) {
     Sync-OutletFromEnv
     Setup-Dirs $false
@@ -1544,6 +1639,7 @@ function Start-Box([bool]$OpenBrowser = $true) {
     if ($d) { Write-Host "数据目录：$d" } else { Write-Host "数据目录：（Docker 内部存储）" }
 
     Ensure-Docker
+    Resolve-PortConflict
     Ensure-Identity
     if ((Get-EnvValue 'BOX_SCALE') -eq '1' -and (Get-RecommendedBoxScale) -eq '2') {
         Write-Host "  💡 检测到当前 Windows 屏幕开启了高分屏/分数缩放（125%+），若觉得桌面字体发糊，可将 .env 中 BOX_SCALE=1 改为 BOX_SCALE=2 后重启容器。" -ForegroundColor Cyan
@@ -1614,6 +1710,21 @@ function Test-Proxy([string]$ProxyHost, [int]$Port) {
     try { return ($c.ConnectAsync($h, $Port).Wait(3000) -and $c.Connected) } catch { return $false } finally { $c.Close() }
 }
 
+# AI 或脚本没指定环境，而本机已有启动器建好的环境：直接用它，不再另建一套默认环境
+if ($Auto -and -not $Instance -and $Action -eq 'start') {
+    Ensure-Docker
+    $exist = @(Get-InstanceList)
+    if ($exist -notcontains 'default') {
+        $Instance = $exist[0]
+        foreach ($nm in $exist) { Use-Instance $nm; if (Test-ServiceRunning 'desktop') { $Instance = $nm; break } }
+        Write-Host "  本机已有环境 $Instance，直接使用它，不再新建（确实要另建一套默认环境时，加 -Instance default）" -ForegroundColor Cyan
+        if ($Proxy -or $Node -or $PureIsolation) {
+            Write-Host "  ⚠ 已有环境保持原来的出口和互通设置，本次传入的出口、隔离参数没有生效；要更换出口请在启动器里操作" -ForegroundColor Yellow
+        }
+        $Proxy = ''; $Node = ''; $SubNode = ''; $PureIsolation = $false
+    }
+}
+
 # 首次使用（例如刚克隆开源仓库）：从 .example 模板生成默认实例配置，并让用户选择本机代理端口或导入独立 VPN 节点链接
 $Example = Join-Path $Root '.env.example'
 $DefaultEnv = Join-Path $Root '.env'
@@ -1624,11 +1735,11 @@ if (-not (Test-Path -LiteralPath $DefaultEnv) -and (Test-Path -LiteralPath $Exam
 }
 $SingBox = Join-Path $Root 'proxy\sing-box.json'
 $SingBoxExample = Join-Path $Root 'proxy\sing-box.json.example'
-# 指定启动或新建另一套环境（启动器就是这样调用的）时，不要去配置用不到的默认环境：
+# 新建或指定另一套环境（启动器就是这样调用的），或本机只有其他环境时，不要去配置用不到的默认环境：
 # 没有本机代理、只用节点链接的人会因为扫不到代理端口而启动失败
-$OtherInstance = $Instance -and $Instance -ne 'default' -and $(
-        if ($Action -eq 'new-instance') { $Auto -and ($Proxy -or $Node) }
-        else { Test-Path -LiteralPath (Join-Path $Root "instances\$Instance\.env") })
+$OtherInstance = if ($Action -eq 'new-instance') { $true }
+    elseif ($Instance) { $Instance -ne 'default' -and (Test-Path -LiteralPath (Join-Path $Root "instances\$Instance\.env")) }
+    else { @(Get-InstanceList) -notcontains 'default' }
 if ($OtherInstance) {
     # 该环境有自己的配置，直接继续
 } elseif (-not (Test-Path -LiteralPath $SingBox) -and (Test-Path -LiteralPath $SingBoxExample)) {
@@ -1670,6 +1781,15 @@ if ($Action -eq 'stop') {
         Write-Host "实例 $t 已停止（登录状态和设置会保留）。" -ForegroundColor Green
     }
     exit 0
+}
+
+if ($Action -eq 'update') {
+    Ensure-Docker
+    $pick = Select-Instance $Instance $false
+    Use-Instance $pick
+    if (-not (Test-ServiceRunning 'desktop')) { Fail "环境 $pick 没有运行，请先启动它，再更新" }
+    Invoke-Compose exec -u root desktop /usr/local/bin/box-update
+    exit $LASTEXITCODE
 }
 
 if ($Action -eq 'check') {
@@ -1815,7 +1935,9 @@ if ($Action -eq 'start') {
     $port = Get-EnvValue 'DESKTOP_PORT'; if (-not $port) { $port = '3000' }
     $url = "http://127.0.0.1:$port"
     $up = $false
-    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 $url | Out-Null; $up = $true } catch { }
+    if (Test-ServiceRunning 'desktop') {
+        try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 $url | Out-Null; $up = $true } catch { }
+    }
     if ($up) {
         Test-AndLockRegionIp
         Write-Host "实例 $($script:CurrentInstance) 已在运行：$url" -ForegroundColor Green
@@ -1893,4 +2015,5 @@ Start-Box (-not $Auto)
 if ($Auto) {
     $port = Get-EnvValue 'DESKTOP_PORT'; if (-not $port) { $port = '3000' }
     Write-Host "GoldCage 自动部署完成：http://127.0.0.1:$port" -ForegroundColor Green
+    Write-Host "自检命令：docker compose -p $($script:ProjectName) --env-file `"$($script:EnvFile)`" exec -T -u root desktop /usr/local/bin/box-check"
 }

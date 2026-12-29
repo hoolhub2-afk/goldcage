@@ -44,7 +44,7 @@ cat > "$APPS/claude-code.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Claude Code (Chrome)
-Exec=xfce4-terminal --working-directory=/workspace/code -e "bash -lc '/config/.local/bin/claude --chrome; exec bash'"
+Exec=xfce4-terminal --working-directory=/workspace/code -e "bash -lc '/usr/local/bin/box-claude --chrome; exec bash'"
 Icon=utilities-terminal
 Terminal=false
 Categories=Development;

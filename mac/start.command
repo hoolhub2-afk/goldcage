@@ -56,7 +56,20 @@ while [ $# -gt 0 ]; do
 done
 
 ensure_docker
-first_run_default
+# AI 或脚本没指定环境，而本机已有启动器建好的环境：直接用它，不再另建一套默认环境
+if [ "$AUTO_DEPLOY" = 1 ] && [ -z "$TARGET_INSTANCE" ] && ! instance_list | grep -qx default; then
+  for i in $(instance_list); do
+    instance_use "$i" >/dev/null 2>&1 || continue
+    [ -n "$TARGET_INSTANCE" ] || TARGET_INSTANCE="$i"
+    if service_running desktop; then TARGET_INSTANCE="$i"; break; fi
+  done
+  echo "  本机已有环境 ${TARGET_INSTANCE}，直接使用它，不再新建（确实要另建一套默认环境时，在命令末尾加 default）"
+  if [ -n "$AUTO_PROXY$AUTO_NODE" ] || [ "$AUTO_ISOLATION" = 1 ]; then
+    echo "  ⚠ 已有环境保持原来的出口和互通设置，本次传入的出口、隔离参数没有生效；要更换出口请在启动器里操作"
+  fi
+  AUTO_PROXY=""; AUTO_NODE=""; AUTO_SUB_NODE=""; AUTO_ISOLATION=0
+fi
+first_run_default "$TARGET_INSTANCE"
 if [ "$AUTO_DEPLOY" = 1 ]; then
   PICKED="${TARGET_INSTANCE:-default}"
 else
@@ -69,6 +82,11 @@ else
 fi
 if [ "${NO_BROWSER:-0}" != 1 ]; then
   ensure_desktop_app
+fi
+if [ "$AUTO_DEPLOY" = 1 ] && [ "$PICKED" != all ]; then
+  instance_use "$PICKED"
+  echo "桌面地址：http://127.0.0.1:$(port_of "$PICKED")"
+  echo "自检命令：docker compose -p $PROJECT --env-file $ENV_FILE exec -T -u root desktop /usr/local/bin/box-check"
 fi
 show_notice
 [ "$AUTO_DEPLOY" = 1 ] || echo "提示：如需将 Cmd+W / Cmd+T 优先传进桌面，请点左侧菜单进入全屏（Ctrl+Shift+F），或在窗口模式下直接用 Ctrl+W。"

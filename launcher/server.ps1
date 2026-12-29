@@ -10,6 +10,7 @@ param(
     [switch]$InstallOnly,
     [switch]$UninstallApp,
     [switch]$NoBrowser,
+    [switch]$InstallWsl,
     [int]$ListenPort = 3399
 )
 
@@ -56,6 +57,66 @@ function Open-AppWindow([string]$Url, [string]$Size = '1160,800') {
         }
     }
     Start-Process $Url | Out-Null
+}
+
+$WslMarker = Join-Path $Root '.launcher-wsl'
+
+# Docker Desktop 靠 WSL 2 运行。Windows 自带的 System32\wsl.exe 只是安装入口，有它不等于装好了
+function Test-WslInstalled {
+    if ($script:WslOk) { return $true }
+    $script:WslOk = (Test-Path -LiteralPath "$env:ProgramFiles\WSL\wsl.exe") -or
+        [bool](Get-AppxPackage MicrosoftCorporationII.WindowsSubsystemForLinux -ErrorAction SilentlyContinue)
+    return $script:WslOk
+}
+
+# Docker 也可以改用 Hyper-V 运行（专业版系统可选），这种情况不需要 WSL 2
+function Test-DockerHyperV {
+    foreach ($f in 'settings-store.json', 'settings.json') {
+        $p = Join-Path $env:APPDATA "Docker\$f"
+        if ((Test-Path -LiteralPath $p) -and (Get-Content -LiteralPath $p -Raw) -match '"wslEngineEnabled"\s*:\s*false') { return $true }
+    }
+    return $false
+}
+
+# BIOS 里关掉了虚拟化时，WSL 2 和 Docker 都跑不起来。虚拟机监控程序已在运行时第一项恒为 False，要两项一起看
+function Test-VirtualizationOff {
+    if ($null -eq $script:VirtOff) {
+        $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        $sys = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        $script:VirtOff = [bool]($cpu -and $sys -and $cpu.VirtualizationFirmwareEnabled -eq $false -and -not $sys.HypervisorPresent)
+    }
+    return $script:VirtOff
+}
+
+# ready / novirt（没开虚拟化）/ missing / reboot（刚装好，重启电脑后才生效）
+function Get-WslStatus {
+    if (Test-VirtualizationOff) { return 'novirt' }
+    if (Test-Path -LiteralPath $WslMarker) {
+        $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
+        if ($boot -and (Get-Item -LiteralPath $WslMarker -Force).LastWriteTime -gt $boot) { return 'reboot' }
+        Remove-Item -LiteralPath $WslMarker -Force -ErrorAction SilentlyContinue
+    }
+    if ((Test-WslInstalled) -or (Test-DockerHyperV)) { return 'ready' }
+    return 'missing'
+}
+
+# 在管理员窗口里安装 WSL 2（由启动器的「安装 WSL 2」按钮打开）
+if ($InstallWsl) {
+    $Host.UI.RawUI.WindowTitle = 'GoldCage · 安装 WSL 2'
+    Write-Host "正在安装 WSL 2（Docker 运行需要的 Windows 组件），通常需要几分钟，请不要关闭这个窗口...`n" -ForegroundColor Cyan
+    & wsl.exe --install --no-distribution
+    if (-not (Test-WslInstalled)) {
+        Write-Host "`n换一个下载来源再试一次...`n" -ForegroundColor Yellow
+        & wsl.exe --install --no-distribution --web-download
+    }
+    if (Test-WslInstalled) {
+        [IO.File]::WriteAllText($WslMarker, 'ok')
+        Write-Host "`n✓ WSL 2 已装好。请保存手上的工作，重启电脑，然后打开桌面上的 GoldCage 继续。" -ForegroundColor Green
+    } else {
+        Write-Host "`n✗ WSL 2 没有装上，多半是网络问题。请打开代理软件的全局模式后，回到启动器再点一次「安装 WSL 2」。" -ForegroundColor Red
+    }
+    [void](Read-Host "`n按回车键关闭窗口")
+    exit 0
 }
 
 function Ensure-GoldCageIcon {
@@ -243,6 +304,20 @@ function Read-EnvMap([string]$Path) {
     return $m
 }
 
+# 默认环境是否真的配置过（与 windows/goldcage.ps1 同一套标准，容器由调用处判断）
+function Test-DefaultConfigured {
+    if (Test-Path -LiteralPath (Join-Path $Root 'proxy\sing-box.json')) { return $true }
+    $e = Read-EnvMap (Join-Path $Root '.env'); $t = Read-EnvMap (Join-Path $Root '.env.example')
+    return [bool]($e['PROXY_NODE_URL'] -or ($e['DATA_VOLUME'] -and $e['DATA_VOLUME'] -ne $t['DATA_VOLUME']))
+}
+
+# .env 不存在，或还是从模板原样复制的（自动写入的 LICENSE_KEY、BOX_SCALE 不算）
+function Test-EnvUntouched {
+    $e = Read-EnvMap (Join-Path $Root '.env'); $t = Read-EnvMap (Join-Path $Root '.env.example')
+    foreach ($k in $e.Keys) { if ($k -notin @('LICENSE_KEY', 'BOX_SCALE') -and $e[$k] -ne $t[$k]) { return $false } }
+    return $true
+}
+
 function Write-EnvKey([string]$Path, [string]$Key, [string]$Val) {
     $lines = New-Object System.Collections.Generic.List[string]
     if (Test-Path -LiteralPath $Path) {
@@ -306,6 +381,24 @@ function Update-DockerPath {
     if (Test-Path -LiteralPath $bin) { $env:PATH = "$env:PATH;$bin" }
 }
 
+# Docker 启动过程中 docker info 可能一直不返回，必须限时，否则界面会卡死。
+# 返回「核数|内存字节」；没启动返回空串；超时返回 starting
+function Get-DockerInfo([int]$TimeoutMs = 5000) {
+    $cmd = Get-Command docker.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd) { return '' }
+    $psi = New-Object Diagnostics.ProcessStartInfo $cmd.Source, 'info --format "{{.NCPU}}|{{.MemTotal}}"'
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    try {
+        $p = [Diagnostics.Process]::Start($psi)
+        if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { }; return 'starting' }
+        $out = $p.StandardOutput.ReadToEnd().Trim()
+        # Docker 没启动时也可能正常返回，内容是 0|0
+        if ($p.ExitCode -eq 0 -and $out -match '^[1-9]\d*\|\d+$') { return $out }
+    } catch { }
+    return ''
+}
+
 # 装了没启动和根本没装要分开提示
 function Test-DockerInstalled {
     return [bool]((Get-Command docker -ErrorAction SilentlyContinue) -or (Get-DockerDesktopExe))
@@ -318,9 +411,7 @@ function Get-NeedDockerMessage {
 
 # work → work-2 → work-3；中文等不能当标识的用 env-2、env-3…；Docker 没运行时查不了，返回空串
 function Get-UniqueInstanceName([string]$Wanted) {
-    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return '' }
-    docker info *> $null
-    if ($LASTEXITCODE -ne 0) { return '' }
+    if ((Get-DockerInfo) -notmatch '\|') { return '' }
     if ($Wanted -cmatch '^[a-z0-9][a-z0-9\-]{0,15}$' -and $Wanted -notin @('default', 'all')) {
         $base = $Wanted; $nm = $Wanted; $idx = 2
     } else {
@@ -383,12 +474,13 @@ function Get-LauncherState {
         if ($hex -eq '76e07f789a5074dc0fb094b45fc53f34887083f9656dc41f3f199ed703e89a4d') { $author = $true }
     }
 
-    $dRun = $false; $ncpu = 0; $memGb = 0; $imgReady = $false
+    $dRun = $false; $dStarting = $false; $ncpu = 0; $memGb = 0; $imgReady = $false
     Update-DockerPath
     if (Get-Command docker -ErrorAction SilentlyContinue) {
         try {
-            $di = (docker info --format '{{.NCPU}}|{{.MemTotal}}' 2>$null)
-            if ($LASTEXITCODE -eq 0 -and $di -match '^(\d+)\|(\d+)') {
+            $di = Get-DockerInfo
+            if ($di -eq 'starting') { $dStarting = $true }
+            if ($di -match '^(\d+)\|(\d+)$') {
                 $dRun = $true
                 $ncpu = [int]$Matches[1]
                 $memGb = [int]([math]::Round(([double]$Matches[2]) / 1GB))
@@ -461,12 +553,11 @@ function Get-LauncherState {
         if ($nm -eq 'default' -and $discProjs.ContainsKey('claudebox')) { $seenProjs['claudebox'] = $true }
 
         $ef = if ($nm -eq 'default') { $defEnvPath } else { Join-Path $instDir "$nm\.env" }
-        # 全新下载、还没配置过：默认环境并不存在，不显示它，让页面引导「新建环境」
-        # （上面会把 .env.example 原样复制成 .env，所以内容相同也算没配置过）
-        if ($nm -eq 'default' -and -not $dinfo -and (-not (Test-Path -LiteralPath $ef) -or ((Test-Path -LiteralPath $exPath) -and [IO.File]::ReadAllText($ef) -ceq [IO.File]::ReadAllText($exPath))) -and -not (Test-Path -LiteralPath (Join-Path $Root 'proxy\sing-box.json'))) { continue }
+        # 默认环境没配置过（.env 还是模板原样，或者只有其他环境）：不显示它，让页面引导「新建环境」
+        if ($nm -eq 'default' -and -not $dinfo -and -not (Test-DefaultConfigured) -and ($names.Count -gt 1 -or $discProjs.Count -gt 0 -or (Test-EnvUntouched))) { continue }
         $em = Read-EnvMap $ef
         $prt = if ($em['DESKTOP_PORT']) { [int]$em['DESKTOP_PORT'] } elseif ($dinfo -and $dinfo.host_port) { [int]$dinfo.host_port } else { $defPort }
-        $isUp = if ($dinfo -and $dinfo.running) { $true } else { ($dRun -and (Test-LocalPort $prt)) }
+        $isUp = [bool]($dinfo -and $dinfo.running)   # 只看自己的容器：端口有响应可能是别的程序占着
         if ($isUp) { $runCnt++ } else { $stopCnt++ }
 
         $sbRel = if ($em['SINGBOX_CONFIG']) { $em['SINGBOX_CONFIG'] } elseif ($nm -eq 'default') { './proxy/sing-box.json' } else { "./instances/$nm/sing-box.json" }
@@ -542,11 +633,20 @@ function Get-LauncherState {
         os             = 'windows'
         project_prefix = $prefix
         author_mode    = $author
-        docker         = [ordered]@{ installed = ($dRun -or (Test-DockerInstalled)); running = $dRun; ncpu = $ncpu; mem_gb = $memGb; image_ready = $imgReady }
+        docker         = [ordered]@{ installed = ($dRun -or (Test-DockerInstalled)); running = $dRun; starting = $dStarting; wsl = $(if ($dRun) { 'ready' } else { Get-WslStatus }); arch = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }); ncpu = $ncpu; mem_gb = $memGb; image_ready = $imgReady }
         summary        = [ordered]@{ total = $instList.Count; running = $runCnt; stopped = $stopCnt }
         orphan_volumes = $orphans
         instances      = $instList
     }
+}
+
+# 某套环境的桌面容器是否在运行（默认环境含改名前的 claudebox 项目）
+function Test-DesktopRunning([string]$Name) {
+    $projects = if ($Name -eq 'default') { @((Get-ProjectPrefix), 'claudebox') } else { @("$(Get-ProjectPrefix)-$Name") }
+    foreach ($pj in $projects) {
+        if (docker ps -q --filter "label=com.docker.compose.project=$pj" --filter 'label=com.docker.compose.service=desktop' 2>$null) { return $true }
+    }
+    return $false
 }
 
 # 任务运行时日志正被写入，必须允许共享读写才能打开
@@ -586,6 +686,8 @@ function Send-JsonResponse($Stream, [string]$Status, $Obj) {
     $json = $Obj | ConvertTo-Json -Depth 12 -Compress
     Send-HttpResponse $Stream $Status 'application/json; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($json))
 }
+
+$env:GC_PANEL = '1'   # 任务由面板发起：启动被拦下时输出 GC_BLOCKED 行，由页面弹窗询问
 
 while ($true) {
     $client = $null
@@ -808,6 +910,14 @@ while ($true) {
                 $client.Close(); continue
             }
 
+            if ($path -eq '/api/install-wsl') {
+                try {
+                    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -InstallWsl" | Out-Null
+                    Send-JsonResponse $stream '200 OK' @{ ok = $true }
+                } catch { Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '没有得到管理员许可，WSL 2 没有安装。请再点一次，并在系统弹窗里点「是」' } }
+                $client.Close(); continue
+            }
+
             if ($path -eq '/api/create') {
                 $rawTitle = if ($jb.display_name) { ([string]$jb.display_name).Trim() } else { ([string]$jb.name).Trim() }
                 $nm = Get-UniqueInstanceName $rawTitle
@@ -843,6 +953,8 @@ while ($true) {
                 $ef = if ($inst -eq 'default') { Join-Path $Root '.env' } else { Join-Path $Root "instances\$inst\.env" }
                 if ($jb.display_name) { Write-EnvKey $ef 'BOX_DISPLAY_NAME' ([string]$jb.display_name).Trim() }
                 Write-EnvKey $ef 'BOX_NOTE' ([string]$jb.note)
+                $outletOf = { $m = Read-EnvMap $ef; @('PROXY_MODE', 'PROXY_PORT', 'PROXY_NODE_URL', 'PROXY_SUB_NODE' | ForEach-Object { [string]$m[$_] }) -join '|' }
+                $oldOutlet = & $outletOf
                 if ($jb.mode -eq 'node') {
                     Write-EnvKey $ef 'PROXY_MODE' 'node'
                     Write-EnvKey $ef 'PROXY_NODE_URL' ([string]$jb.node_url)
@@ -858,8 +970,17 @@ while ($true) {
                 $sbRel = if ($em['SINGBOX_CONFIG']) { $em['SINGBOX_CONFIG'] } elseif ($inst -eq 'default') { './proxy/sing-box.json' } else { "./instances/$inst/sing-box.json" }
                 $apFile = Join-Path (Split-Path -Parent (Join-Path $Root (($sbRel -replace '^\./','') -replace '/','\'))) '.proxy-applied'
                 Remove-Item -LiteralPath $apFile -Force -ErrorAction SilentlyContinue
-                $tid = Start-LauncherTask @('-File', $GoldCagePs1, '-Action', 'start', '-Instance', $inst, '-Auto')
-                Send-JsonResponse $stream '200 OK' @{ ok = $true; task_id = $tid }
+                if (Test-DesktopRunning $inst) {
+                    # 运行中：立即切换。用户主动换的出口，新 IP 直接作为锁定记录（不支持的地区仍会拦下）
+                    $env:GC_ACCEPT_IP = 'any'
+                    $tid = Start-LauncherTask @('-File', $GoldCagePs1, '-Action', 'start', '-Instance', $inst, '-Auto')
+                    $env:GC_ACCEPT_IP = $null
+                    Send-JsonResponse $stream '200 OK' @{ ok = $true; task_id = $tid }
+                } else {
+                    # 停着的只保存。换了出口就让旧 IP 作废，下次启动按新出口重新锁定
+                    if ((& $outletOf) -ne $oldOutlet) { Write-EnvKey $ef 'BOX_LOCKED_IP' '' }
+                    Send-JsonResponse $stream '200 OK' @{ ok = $true }
+                }
                 $client.Close(); continue
             }
 
@@ -871,8 +992,17 @@ while ($true) {
                 $em = Read-EnvMap $ef
                 $prt = if ($em['DESKTOP_PORT']) { $em['DESKTOP_PORT'] } elseif ($prefix -eq 'goldcage-author') { '3317' } else { '3000' }
 
-                if ($act -eq 'start') {
+                if ($act -eq 'start' -or $act -eq 'restart') {
+                    # 重启 = 先停止再走一遍启动流程（会重新核验出口 IP）
+                    if ($act -eq 'restart') { & docker compose -p $proj --env-file $ef -f compose.yaml stop *> $null }
+                    if ($act -eq 'restart' -and (Test-DesktopRunning $inst)) {
+                        Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '桌面没有停止成功，请稍后再试，或先重启 Docker' }
+                        $client.Close(); continue
+                    }
+                    # accept_ip：用户在弹窗里确认接受的新出口 IP
+                    $env:GC_ACCEPT_IP = if ([string]$jb.accept_ip -match '^[0-9A-Fa-f.:]+$') { [string]$jb.accept_ip } else { $null }
                     $tid = Start-LauncherTask @('-File', $GoldCagePs1, '-Action', 'start', '-Instance', $inst, '-Auto')
+                    $env:GC_ACCEPT_IP = $null
                     Send-JsonResponse $stream '200 OK' @{ ok = $true; task_id = $tid }
                 } elseif ($act -eq 'stop') {
                     & docker compose -p $proj --env-file $ef -f compose.yaml stop *> $null
@@ -912,12 +1042,31 @@ while ($true) {
                     $out = (& docker compose -p $proj --env-file $ef -f compose.yaml exec -T -u root desktop /usr/local/bin/box-check 2>&1) -join "`n"
                     Send-JsonResponse $stream '200 OK' @{ ok = $true; output = $out }
                 } elseif ($act -eq 'delete') {
-                    if ($inst -eq 'default' -or ([string]$jb.confirm_name) -ne $inst) {
+                    if (([string]$jb.confirm_name) -ne $inst) {
                         Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '环境名确认不一致' }
+                    } elseif ((Get-DockerInfo) -notmatch '\|') {
+                        Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '请先启动 Docker，再删除环境' }
                     } else {
                         & docker compose -p $proj --env-file $ef -f compose.yaml down *> $null
+                        if ($inst -eq 'default' -and (docker ps -aq --filter 'label=com.docker.compose.project=claudebox' 2>$null)) { & docker compose -p claudebox --env-file $ef -f compose.yaml down *> $null }
                         if ($em['DATA_VOLUME']) { docker volume rm $em['DATA_VOLUME'] *> $null }
-                        Remove-Item -LiteralPath (Join-Path $Root "instances\$inst") -Recurse -Force -ErrorAction SilentlyContinue
+                        # 容器或数据卷没删掉时不能删配置，否则剩下的东西就没有入口可管了
+                        $left = [bool](docker ps -aq --filter "label=com.docker.compose.project=$proj" 2>$null)
+                        if (-not $left -and $em['DATA_VOLUME']) { docker volume inspect $em['DATA_VOLUME'] *> $null; $left = ($LASTEXITCODE -eq 0) }
+                        if ($left) {
+                            Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '容器或数据卷没有删除成功，配置已保留，请重试' }
+                            $client.Close(); continue
+                        }
+                        if ($inst -eq 'default') {
+                            # 默认环境的配置在项目根目录：恢复成没配置过的样子，只保留 LICENSE_KEY
+                            foreach ($f in @('.env', 'proxy\sing-box.json', 'proxy\.proxy-applied')) { Remove-Item -LiteralPath (Join-Path $Root $f) -Force -ErrorAction SilentlyContinue }
+                            if ($em['LICENSE_KEY']) {
+                                Copy-Item -LiteralPath (Join-Path $Root '.env.example') -Destination $ef -Force
+                                Write-EnvKey $ef 'LICENSE_KEY' $em['LICENSE_KEY']
+                            }
+                        } else {
+                            Remove-Item -LiteralPath (Join-Path $Root "instances\$inst") -Recurse -Force -ErrorAction SilentlyContinue
+                        }
                         Send-JsonResponse $stream '200 OK' @{ ok = $true }
                     }
                 }
