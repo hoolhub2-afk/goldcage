@@ -166,6 +166,7 @@ footer { text-align: center; margin-top: 28px; }
 .link-button.primary { background: var(--accent); color: #fff; }
 .link-button.primary:hover { background: var(--accent-hover); }
 .tools [data-act=about] { gap: 0; }
+.socials { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
 .about-ad:empty, #ad:empty { display: none; }
 dialog .promo { margin-top: 0; padding: 16px; background: var(--bg); box-shadow: none; }
 
@@ -420,6 +421,7 @@ pre { white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 12
   <div id="offline" class="surface notice danger" role="alert" hidden>启动器服务已断开，请重新打开 GoldCage 应用</div>
   <div id="docker" class="surface notice row between" hidden>
     <p class="warn" id="dockerText">Docker 未运行，请先启动 Docker Desktop，再启动环境。</p>
+    <button class="primary" id="startDocker" data-act="start-docker" hidden>启动 Docker</button>
     <button data-act="refresh">重新检测</button>
   </div>
   <div class="row between section-head">
@@ -494,6 +496,13 @@ const AD = null;
 const COMMUNITY_URL = "https://jidouqie.jiomig.com/welcome";
 const GITHUB_URL = "https://github.com/jidouqie/goldcage";
 
+const SOCIALS = [
+  ["抖音", "https://www.douyin.com/user/MS4wLjABAAAAgWg_wAcWdfpLiHYXtxbOQJpyyG6NwLW-DEs2GgINsaU_jwuy_UgbogfqmoQ2Xpkn"],
+  ["Bilibili", "https://space.bilibili.com/1716815"],
+  ["YouTube", "https://www.youtube.com/@jidouqie"],
+  ["X", "https://x.com/jidouqie"]
+];
+
 function adCard(ad = AD) {
   if (!ad || !ad.title || !/^https:\/\//i.test(ad.link || "")) return "";
   const image = /^(https:\/\/|data:image\/)/i.test(ad.image || "")
@@ -511,7 +520,12 @@ function aboutDialog(trigger) {
     body: `
       <p>我是吉豆茄，程序员出身，2018 年开始做一人公司，平时在抖音和 B 站讲一人公司和 AI。</p>
       <p>GoldCage 金丝笼是我做的免费、源码公开的 Claude 隔离桌面方案。</p>
-      <p class="muted">X / Bilibili / 抖音 / YouTube / 公众号：全网同名「吉豆茄」</p>
+      <div>
+        <p class="muted">全网同名「吉豆茄」，点击打开主页：</p>
+        <div class="socials">${SOCIALS.map(([name, url]) =>
+          `<a class="link-button" href="${url}" target="_blank" rel="noopener noreferrer">${name}</a>`).join("")}</div>
+        <p class="muted">公众号没有网页主页，请在微信里搜索「吉豆茄」。</p>
+      </div>
       <section class="surface promo" aria-label="加入社群">
         <div><h2>吉豆茄研习社</h2><p class="muted">看实战资料，在资料下提问，进微信群交流。</p></div>
         <a class="link-button primary" href="${COMMUNITY_URL}" target="_blank" rel="noopener noreferrer">加入社群</a>
@@ -632,6 +646,23 @@ function sameRows(previous, next) {
   });
 }
 
+// 点过「启动 Docker」后的 3 分钟内显示等待提示，超时后重新给出按钮
+let dockerStartedAt = 0;
+const dockerStarting = () => Date.now() - dockerStartedAt < 180000;
+
+async function startDocker(button) {
+  button.disabled = true;
+  try {
+    await api("/api/start-docker", {});
+    dockerStartedAt = Date.now();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+  await loadState();
+}
+
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (reloading) return;
@@ -722,8 +753,11 @@ function renderState(previous) {
     : summary.running ? `${summary.running} 套环境正在运行` : "环境都已停止，随时可以启动";
   $("docker").hidden = docker.running;
   $("dockerText").innerHTML = missing
-    ? `还没有安装 Docker Desktop。<a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener noreferrer">前往官网下载</a>，安装并打开后点“重新检测”。${state.os === "windows" ? "安装时请保持勾选 WSL 2。" : ""}`
-    : "Docker 未运行，请先启动 Docker Desktop，再启动环境。";
+    ? `还没有安装 Docker Desktop。<a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener noreferrer">前往官网下载</a>，装好并打开后，这里会自动识别。${state.os === "windows" ? "安装时请保持勾选 WSL 2。" : ""}`
+    : dockerStarting()
+      ? "正在启动 Docker，通常需要一两分钟。第一次打开时，请在 Docker 窗口里同意使用条款；登录可以跳过。"
+      : "Docker 已安装，但还没有运行。";
+  $("startDocker").hidden = missing || dockerStarting();
   $("count").textContent = `${summary.running} 个运行中，共 ${summary.total} 个`;
   $("filters").hidden = instances.length < 5;
   if ($("filters").hidden) resetFilter();
@@ -1489,7 +1523,7 @@ function outletDialog(trigger, item = null) {
 }
 
 // 打开桌面与 IP 风险拦截
-function openDesktop(trigger, item, url, sameWindow, accepted = false) {
+async function openDesktop(trigger, item, url, sameWindow, accepted = false) {
   if (!/^https?:\/\//i.test(url)) throw new Error("未收到有效的桌面地址，请刷新状态后重试。");
   if (sameWindow) {
     window.location.href = url;
@@ -1499,6 +1533,13 @@ function openDesktop(trigger, item, url, sameWindow, accepted = false) {
     const desktop = window.open(url, "goldcage_env_" + item.name, "popup=yes,width=1440,height=900");
     desktop?.focus?.();
     return !!desktop;
+  }
+  // 由本机服务打开独立应用窗口，没有标签栏和地址栏；失败时才退回网页弹窗
+  try {
+    const response = await action(item, "open-window");
+    if (response.launched) return;
+  } catch (err) {
+    console.warn("独立窗口打开失败，改用网页弹窗", err);
   }
   if (popup()) return;
   modal(trigger, {
@@ -1561,7 +1602,7 @@ function riskDialog(trigger, item, result, sameWindow) {
       });
       const target = response.url || result.url || item.url;
       dialog.dismiss();
-      openDesktop(trigger, item, target, sameWindow, true);
+      await openDesktop(trigger, item, target, sameWindow, true);
       await loadState();
     }))
   });
@@ -1580,7 +1621,7 @@ async function verifyDesktop(trigger, item, sameWindow) {
       await new Promise(resolve => foreground.addEventListener("close", resolve, { once: true }));
     }
     if (result.blocked) riskDialog(trigger, item, result, sameWindow);
-    else openDesktop(trigger, item, result.url || item.url, sameWindow);
+    else await openDesktop(trigger, item, result.url || item.url, sameWindow);
   });
 }
 
@@ -1752,6 +1793,7 @@ async function dispatch(button) {
   const { act, id } = button.dataset;
   if (act === "refresh") return loadState(true);
   if (act === "new") return outletDialog(button);
+  if (act === "start-docker") return startDocker(button);
   if (act === "about") return aboutDialog(button);
   if (act === "adopt") return adoptDialog(button, id);
   if (act === "clear") {

@@ -219,8 +219,11 @@ sub is_port_open {
         Proto    => 'tcp',
         Timeout  => 0.35,
     );
-    if ($s) { close($s); return 1; }
-    return 0;
+    return 0 unless $s;
+    # macOS 自带的 Perl 设了 Timeout 后，连接被拒绝也会返回对象，要再确认真的连上了
+    my $ok = $s->peername ? 1 : 0;
+    close($s);
+    return $ok;
 }
 
 sub parse_singbox_summary {
@@ -433,6 +436,12 @@ sub build_instance_record {
     };
 }
 
+# .env 不存在，或还是从模板原样复制的，说明默认环境从没配置过
+sub env_untouched {
+    return 1 unless f_exists("$ROOT/.env");
+    return f_exists("$ROOT/.env.example") && read_file_utf8("$ROOT/.env") eq read_file_utf8("$ROOT/.env.example") ? 1 : 0;
+}
+
 sub build_state {
     my $prefix = get_project_prefix();
     my ($author_rc) = run_bash_capture("cd " . shell_quote($ROOT) . " && . mac/lib-instance.sh && is_author");
@@ -486,7 +495,8 @@ sub build_state {
 
         my $ef = ($nm eq 'default') ? "$ROOT/.env" : "$ROOT/instances/$nm/.env";
         my $other_real = scalar(grep { !$seen_projects{$_} } keys %$discovered);
-        if ($nm eq 'default' && !f_exists("$ROOT/proxy/sing-box.json") && !$dinfo && $other_real > 0) {
+        # 全新下载、还没配置过：默认环境并不存在，不显示它，让页面引导「新建环境」（点它的「启动」只会报错）
+        if ($nm eq 'default' && !f_exists("$ROOT/proxy/sing-box.json") && !$dinfo && ($other_real > 0 || env_untouched())) {
             next;
         }
 
@@ -587,6 +597,12 @@ sub generate_unique_slug {
 sub docker_installed {
     return 1 if grep { -d $_ } ('/Applications/Docker.app', ($ENV{HOME} // '') . '/Applications/Docker.app');
     return (grep { -x "$_/docker" } split /:/, $ENV{PATH}) ? 1 : 0;
+}
+
+sub handle_start_docker {
+    return { ok => JSON::PP::false, error => '还没有安装 Docker Desktop，请先下载安装' } unless docker_installed();
+    my ($rc, $out) = run_bash_capture("open -a Docker");
+    return $rc == 0 ? { ok => JSON::PP::true } : { ok => JSON::PP::false, error => "没能打开 Docker Desktop，请从「应用程序」里手动打开：$out" };
 }
 
 sub need_docker_msg {
@@ -852,6 +868,7 @@ sub handle_update_outlet {
     return { ok => JSON::PP::true, message => $out };
 }
 
+my %OPENED_DESKTOP;
 sub handle_action {
     my ($body) = @_;
     my $t    = resolve_target_env($body->{instance} // 'default');
@@ -876,7 +893,7 @@ sub handle_action {
         return $rc == 0 ? { ok => JSON::PP::true } : { ok => JSON::PP::false, error => $out };
     }
 
-    # open-check：仅做出口 IP 与地区安全核验并返回桌面 URL，由前端直接通过 window.open / location.href 零延迟打开独立 App 窗口
+    # open-check：仅做出口 IP 与地区安全核验并返回桌面 URL，通过后前端再调 open-window 打开独立应用窗口
     if ($act eq 'open') {
         # 核验一律用启动器自带的函数库：跨目录接入的老版本没有 probe_proxy_geoip，用它自己的库会每次都误报探测失败
         my $chk = "set -e; cd " . shell_quote($ROOT) . "; . mac/lib-instance.sh; cd " . shell_quote($wdir) . "; "
@@ -929,6 +946,23 @@ sub handle_action {
         my ($rc, $out) = run_bash_capture($cmd);
         my $prt = ($out =~ /PORT\|(\d+)/) ? $1 : $dprt;
         return { ok => JSON::PP::true, opened => JSON::PP::true, url => "http://127.0.0.1:$prt" };
+    }
+
+    # 用独立应用窗口打开桌面（无标签栏和地址栏）；网页自己弹出的窗口总会带一条地址栏。出口核验由前端先调 open 完成
+    if ($act eq 'open-window') {
+        my $cmd = "cd " . shell_quote($wdir) . " && . mac/lib-instance.sh && instance_use " . shell_quote($inst) . " && "
+                . "port=\$(get_env DESKTOP_PORT) && printf 'PORT|%s\\n' \"\${port:-$dprt}\"";
+        my ($rc, $out) = run_bash_capture($cmd);
+        my $prt = ($out =~ /^PORT\|(\d+)/m) ? $1 : $dprt;
+        # 本次运行里已打开过就把那个窗口调到最前，避免重复开窗；找不到（已关闭）再新开
+        if ($OPENED_DESKTOP{$prt}) {
+            my ($frc) = run_bash_capture("cd " . shell_quote($ROOT) . " && . mac/lib-instance.sh && focus_chrome_window http://127.0.0.1:$prt");
+            return { ok => JSON::PP::true, launched => JSON::PP::true } if $frc == 0;
+        }
+        ($rc, $out) = run_bash_capture("cd " . shell_quote($ROOT) . " && . mac/lib-instance.sh && NO_BROWSER=0 open_desktop $prt");
+        return { ok => JSON::PP::false, error => "打开桌面窗口失败：$out" } if $rc != 0;
+        $OPENED_DESKTOP{$prt} = 1;
+        return { ok => JSON::PP::true, launched => JSON::PP::true };
     }
 
     if ($act eq 'claude-terminal') {
@@ -1065,6 +1099,7 @@ while (my $client = $server->accept()) {
             if ($path eq '/api/rename')        { send_json($client, '200 OK', handle_rename($jbody)); return; }
             if ($path eq '/api/parse-sub')     { send_json($client, '200 OK', handle_parse_sub($jbody)); return; }
             if ($path eq '/api/precheck')      { send_json($client, '200 OK', handle_precheck($jbody)); return; }
+            if ($path eq '/api/start-docker')  { send_json($client, '200 OK', handle_start_docker()); return; }
             if ($path eq '/api/create')        { send_json($client, '200 OK', handle_create($jbody)); return; }
             if ($path eq '/api/adopt-volume')  { send_json($client, '200 OK', handle_adopt_volume($jbody)); return; }
             if ($path eq '/api/update-outlet') { send_json($client, '200 OK', handle_update_outlet($jbody)); return; }

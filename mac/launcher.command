@@ -32,25 +32,10 @@ start_or_reuse_launcher() {
 }
 
 open_or_reload_launcher_window() {
-  local url="$1" reloaded=""
+  local url="$1"
   if [ -d "/Applications/Google Chrome.app" ]; then
     # 若屏幕上已有打开的启动器窗口，直接刷新并前置该窗口（避免停留在旧缓存页面）；否则新开独立 App 窗口
-    reloaded="$(osascript -e '
-      tell application "Google Chrome"
-        repeat with w in windows
-          repeat with t in tabs of w
-            if URL of t starts with "'"$url"'" then
-              reload t
-              set index of w to 1
-              activate
-              return "RELOADED"
-            end if
-          end repeat
-        end repeat
-      end tell
-      return ""
-    ' 2>/dev/null || true)"
-    if [ "$reloaded" != "RELOADED" ]; then
+    if ! focus_chrome_window "$url" reload; then
       open -na "Google Chrome" --args "--app=${url}" "--window-size=1160,800"
     fi
   elif [ -d "/Applications/Microsoft Edge.app" ]; then

@@ -1168,12 +1168,13 @@ function Test-NetKillSwitch {
 }
 
 function Invoke-ComposeBuildWithOutlet([string[]]$ExtraArgs = @()) {
+    # 构建输出必须交给 Out-Host：留在管道里会混进返回值，构建成功也会被当成失败
     $mode = Get-EnvValue 'PROXY_MODE'
     $pUrl = Get-EnvValue 'PROXY_URL'
     $sb   = Get-InstanceSingBoxPath
     if ($mode -notin @('node', 'custom') -and $pUrl) {
         $bArgs = @('build') + $ExtraArgs
-        Invoke-Compose @bArgs
+        Invoke-Compose @bArgs | Out-Host
         return $LASTEXITCODE
     }
     Write-Host "  正在通过已配置的独立节点启动临时构建加速桥（不依赖、不改动本机网络）..." -ForegroundColor Cyan
@@ -1186,14 +1187,14 @@ function Invoke-ComposeBuildWithOutlet([string[]]$ExtraArgs = @()) {
             '--build-arg', "http_proxy=$bUrl",
             '--build-arg', "https_proxy=$bUrl"
         ) + $ExtraArgs
-        Invoke-Compose @bArgs
+        Invoke-Compose @bArgs | Out-Host
         $rc = $LASTEXITCODE
         Stop-SingBoxBridge
         return $rc
     } else {
         Write-Host "  ⚠ 临时构建桥启动失败，尝试直接构建..." -ForegroundColor Yellow
         $bArgs = @('build') + $ExtraArgs
-        Invoke-Compose @bArgs
+        Invoke-Compose @bArgs | Out-Host
         return $LASTEXITCODE
     }
 }
@@ -1623,7 +1624,14 @@ if (-not (Test-Path -LiteralPath $DefaultEnv) -and (Test-Path -LiteralPath $Exam
 }
 $SingBox = Join-Path $Root 'proxy\sing-box.json'
 $SingBoxExample = Join-Path $Root 'proxy\sing-box.json.example'
-if (-not (Test-Path -LiteralPath $SingBox) -and (Test-Path -LiteralPath $SingBoxExample)) {
+# 指定启动或新建另一套环境（启动器就是这样调用的）时，不要去配置用不到的默认环境：
+# 没有本机代理、只用节点链接的人会因为扫不到代理端口而启动失败
+$OtherInstance = $Instance -and $Instance -ne 'default' -and $(
+        if ($Action -eq 'new-instance') { $Auto -and ($Proxy -or $Node) }
+        else { Test-Path -LiteralPath (Join-Path $Root "instances\$Instance\.env") })
+if ($OtherInstance) {
+    # 该环境有自己的配置，直接继续
+} elseif (-not (Test-Path -LiteralPath $SingBox) -and (Test-Path -LiteralPath $SingBoxExample)) {
     Use-Instance 'default'
     if ((Get-EnvValue 'PROXY_MODE') -eq 'node' -and (Get-EnvValue 'PROXY_NODE_URL')) {
         Ensure-Docker

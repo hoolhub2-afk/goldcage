@@ -40,7 +40,7 @@ function Test-LocalPort([int]$P) {
     try { return ($c.ConnectAsync('127.0.0.1', $P).Wait(350) -and $c.Connected) } catch { return $false } finally { $c.Close() }
 }
 
-function Open-AppWindow([string]$Url) {
+function Open-AppWindow([string]$Url, [string]$Size = '1160,800') {
     $pf86 = ${env:ProgramFiles(x86)}
     $candidates = @(
         "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
@@ -51,7 +51,7 @@ function Open-AppWindow([string]$Url) {
     )
     foreach ($exe in $candidates) {
         if ($exe -and (Test-Path -LiteralPath $exe)) {
-            Start-Process -FilePath $exe -ArgumentList @("--app=$Url", "--window-size=1160,800") | Out-Null
+            Start-Process -FilePath $exe -ArgumentList @("--app=$Url", "--window-size=$Size") | Out-Null
             return
         }
     }
@@ -291,11 +291,24 @@ function Test-InstanceNameTaken([string]$Name) {
     return [bool](docker ps -aq --filter "label=com.docker.compose.project=$(Get-ProjectPrefix)-$Name" 2>$null)
 }
 
+# Docker Desktop 的安装位置：默认装给所有用户，也可以只装给当前用户
+function Get-DockerDesktopExe {
+    return @("$env:ProgramFiles\Docker\Docker\Docker Desktop.exe", "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe") |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+}
+
+# 启动器开着的时候才装 Docker：本进程的 PATH 还是旧的，找不到 docker 命令，这里补上（子进程会继承）
+function Update-DockerPath {
+    if (Get-Command docker -ErrorAction SilentlyContinue) { return }
+    $exe = Get-DockerDesktopExe
+    if (-not $exe) { return }
+    $bin = Join-Path (Split-Path -Parent $exe) 'resources\bin'
+    if (Test-Path -LiteralPath $bin) { $env:PATH = "$env:PATH;$bin" }
+}
+
 # 装了没启动和根本没装要分开提示
 function Test-DockerInstalled {
-    if (Get-Command docker -ErrorAction SilentlyContinue) { return $true }
-    if (-not $env:ProgramFiles) { return $false }
-    return (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'))
+    return [bool]((Get-Command docker -ErrorAction SilentlyContinue) -or (Get-DockerDesktopExe))
 }
 
 function Get-NeedDockerMessage {
@@ -371,6 +384,7 @@ function Get-LauncherState {
     }
 
     $dRun = $false; $ncpu = 0; $memGb = 0; $imgReady = $false
+    Update-DockerPath
     if (Get-Command docker -ErrorAction SilentlyContinue) {
         try {
             $di = (docker info --format '{{.NCPU}}|{{.MemTotal}}' 2>$null)
@@ -447,6 +461,9 @@ function Get-LauncherState {
         if ($nm -eq 'default' -and $discProjs.ContainsKey('claudebox')) { $seenProjs['claudebox'] = $true }
 
         $ef = if ($nm -eq 'default') { $defEnvPath } else { Join-Path $instDir "$nm\.env" }
+        # 全新下载、还没配置过：默认环境并不存在，不显示它，让页面引导「新建环境」
+        # （上面会把 .env.example 原样复制成 .env，所以内容相同也算没配置过）
+        if ($nm -eq 'default' -and -not $dinfo -and (-not (Test-Path -LiteralPath $ef) -or ((Test-Path -LiteralPath $exPath) -and [IO.File]::ReadAllText($ef) -ceq [IO.File]::ReadAllText($exPath))) -and -not (Test-Path -LiteralPath (Join-Path $Root 'proxy\sing-box.json'))) { continue }
         $em = Read-EnvMap $ef
         $prt = if ($em['DESKTOP_PORT']) { [int]$em['DESKTOP_PORT'] } elseif ($dinfo -and $dinfo.host_port) { [int]$dinfo.host_port } else { $defPort }
         $isUp = if ($dinfo -and $dinfo.running) { $true } else { ($dRun -and (Test-LocalPort $prt)) }
@@ -532,6 +549,12 @@ function Get-LauncherState {
     }
 }
 
+# 任务运行时日志正被写入，必须允许共享读写才能打开
+function Read-SharedText([string]$Path) {
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { return (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8, $true)).ReadToEnd() } finally { $fs.Dispose() }
+}
+
 function Start-LauncherTask([string[]]$PsArgs) {
     $tid = "t_" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + "_" + (Get-Random -Minimum 1000 -Maximum 9999)
     $logFile  = Join-Path $TaskDir "$tid.log"
@@ -546,6 +569,7 @@ function Start-LauncherTask([string[]]$PsArgs) {
         "[IO.File]::WriteAllText('$($exitFile -replace "'", "''")', ""`$ec`n"")"
     ) -join "`r`n"
     [IO.File]::WriteAllText($runner, $body, [Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText($logFile, '')   # 先占位：任务进程要一两秒才写日志，期间查询不能回「任务不存在」
     Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $runner + '"')) | Out-Null
     return $tid
 }
@@ -635,7 +659,7 @@ while ($true) {
             if (-not $tid -or -not (Test-Path -LiteralPath $lf)) {
                 Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '任务不存在' }
             } else {
-                $lg = [IO.File]::ReadAllText($lf, [Text.Encoding]::UTF8)
+                $lg = Read-SharedText $lf
                 if (Test-Path -LiteralPath $ef) {
                     $ec = [int](([IO.File]::ReadAllText($ef)).Trim())
                     Send-JsonResponse $stream '200 OK' @{ ok = $true; running = $false; exit_code = $ec; log = $lg }
@@ -774,6 +798,16 @@ while ($true) {
                 $client.Close(); continue
             }
 
+            if ($path -eq '/api/start-docker') {
+                $exe = Get-DockerDesktopExe
+                try {
+                    if (-not $exe) { throw '没有找到 Docker Desktop，请先下载安装，或从开始菜单手动打开' }
+                    Start-Process -FilePath $exe | Out-Null
+                    Send-JsonResponse $stream '200 OK' @{ ok = $true }
+                } catch { Send-JsonResponse $stream '200 OK' @{ ok = $false; error = $_.Exception.Message } }
+                $client.Close(); continue
+            }
+
             if ($path -eq '/api/create') {
                 $rawTitle = if ($jb.display_name) { ([string]$jb.display_name).Trim() } else { ([string]$jb.name).Trim() }
                 $nm = Get-UniqueInstanceName $rawTitle
@@ -863,6 +897,14 @@ while ($true) {
                         Write-EnvKey $ef 'BOX_LOCKED_IP' ([string]$jb.new_ip)
                     }
                     Send-JsonResponse $stream '200 OK' @{ ok = $true; opened = $true; url = "http://127.0.0.1:$prt" }
+                } elseif ($act -eq 'open-window') {
+                    # 独立应用窗口，无标签栏和地址栏；出口核验由前端先调 open 完成
+                    try {
+                        Open-AppWindow "http://127.0.0.1:$prt" '1440,900'
+                        Send-JsonResponse $stream '200 OK' @{ ok = $true; launched = $true }
+                    } catch {
+                        Send-JsonResponse $stream '200 OK' @{ ok = $false; error = "打开桌面窗口失败：$($_.Exception.Message)" }
+                    }
                 } elseif ($act -eq 'claude-terminal') {
                     Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $GoldCagePs1 + '"'), '-Action', 'claude', '-Instance', $inst) | Out-Null
                     Send-JsonResponse $stream '200 OK' @{ ok = $true }

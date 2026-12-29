@@ -168,9 +168,20 @@ goldcage/
 
 > **拉取镜像提示**：如果宿主机网络无法直连 `lscr.io` / `ghcr.io`，请在 **Docker Desktop → Settings → Resources → Proxies** 中填写本机代理地址后重启 Docker Desktop。
 
-### 2. 配置网络出口（两种模式可选，后期随时可换节点或切回端口）
+### 2. 双击启动器（推荐，不用敲命令）
 
-**推荐直接双击 `mac/start.command`（Mac）或 `windows\start.bat`（Windows）**：首次启动时会自动询问选择网络出口方式：
+1. 下载项目：在 [GitHub 页面](https://github.com/jidouqie/goldcage) 点绿色的 **Code → Download ZIP**，解压到一个固定的文件夹（之后不要移动），也可以用 `git clone`。
+2. 双击项目最外层的 **`启动器-Mac.command`**（Mac）或 **`启动器-Windows.bat`**（Windows）。它会打开启动器窗口，并把 GoldCage 装进本机应用，以后直接点 GoldCage 图标即可。
+3. 按启动器的提示操作：没装 Docker 会给出下载入口，没运行可以点「启动 Docker」。然后点 **「新建环境」**，填代理端口或粘贴节点链接，再点「创建并启动」。第一次要下载并构建约 6 GB 的镜像，通常需要 10–30 分钟。
+4. 环境显示「运行中」后，点 **「打开桌面」** 进入 Claude。
+
+> **第一次双击被系统拦住时**：Mac 到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」；Windows 出现蓝色提示时，点「更多信息 → 仍要运行」。
+
+下面几节是用脚本或命令行部署的方式，用启动器的话可以跳过。
+
+### 3. 用脚本配置网络出口（两种模式可选，后期随时可换节点或切回端口）
+
+**双击 `mac/start.command`（Mac）或 `windows\start.bat`（Windows）**：首次启动时会自动询问选择网络出口方式：
 
 - **选项 `[1]` 使用本机 / 局域网代理软件端口（默认，直接回车）**：填本机 Clash / Mihomo / v2rayN / Karing 等混合端口（如 `7890` 或 `192.168.1.10:7890`），请确保本机代理软件开启了**全局（Global）模式**。
 - **选项 `[2]` 直接导入自建 VPN 节点链接或订阅链接（推荐多开或不想依赖本机代理时使用）**：直接粘贴节点分享链接（支持 `vless://`、`hy2://`、`hysteria2://`、`trojan://`、`vmess://`、`ss://`、`tuic://`、`socks5://`）或 `https://...` 订阅链接（支持 Base64 / Clash YAML / sing-box JSON，多节点订阅会列出清单供选择）。导入后容器内置 `sing-box` 直接以 **100% 纯全局模式**连接该节点（构建镜像阶段也会自动经该节点加速下载），**对本机 VPN 没有任何依赖、也不会对本机网络做任何改动**。
@@ -200,7 +211,7 @@ goldcage/
 >
 > **桌面图标**：第一次启动成功后，脚本会在桌面放一个「GoldCage 金丝笼」图标（Mac 上是一个小程序，Windows 上是浏览器快捷方式）。双击它直接用 Chrome（Windows 上没有 Chrome 时用 Edge）的独立窗口打开 `http://127.0.0.1:3000`，不经过脚本。容器常驻后台，所以请把 Docker Desktop 设成开机自启（Settings → General → Start Docker Desktop when you sign in）。端口或项目位置变了，下次启动会自动更新图标；把图标删掉后，脚本不会再放回来；作者自用时不放图标。
 
-### 3. 构建并启动
+### 4. 构建并启动
 
 手动部署时，先在 `.env` 里给 `BOX_HOSTNAME` 填一个像真实电脑的名字（例如 `maya-desktop`，不要用别人也会用的固定值）。双击 `mac/start.command` 会自动生成。
 

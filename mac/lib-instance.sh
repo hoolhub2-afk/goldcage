@@ -214,7 +214,7 @@ new_instance() {
   set_env BOX_LOCKED_IP ""
 
   local cur_host def
-  cur_host="$(sed -nE '/"outbounds"/,/\}/ s/.*"server":[[:space:]]*"([^"]*)".*/\1/p' "$dir/sing-box.json" | head -n1)"
+  cur_host="$(sed -nE '/"outbounds"/,/\}/ s/.*"server"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$dir/sing-box.json" | head -n1)"
   cur="$(sed -nE 's/.*"server_port":[[:space:]]*([0-9]+).*/\1/p' "$dir/sing-box.json" | head -n1)"
   def="${cur:-7890}"
   if [ -n "$cur_host" ] && [ "$cur_host" != host.docker.internal ]; then def="${cur_host}:${def}"; fi
@@ -323,7 +323,8 @@ start_singbox_bridge() {
   fi
 
   for _ in $(seq 1 25); do
-    if nc -z -G 1 127.0.0.1 "$BRIDGE_PORT" >/dev/null 2>&1; then
+    # 端口一映射就能连上，但里面的代理可能还没起来：真的回了 SOCKS5 握手才算就绪
+    if [ -n "$(printf '\005\001\000' | nc -G 1 -w 1 127.0.0.1 "$BRIDGE_PORT" 2>/dev/null | od -An -tx1 | grep '05 *00')" ]; then
       return 0
     fi
     sleep 0.2
@@ -627,7 +628,7 @@ sync_outlet_from_env() {
   # 兼容升级前已有 sing-box.json 但尚无 .proxy-applied 的老实例：若用户在 .env 未填节点链接且模式为默认 port，仅补记快照不覆盖
   if [ -f "$sb" ] && [ ! -f "$applied_file" ] && [ "$mode" = "port" ] && [ -z "$(get_env PROXY_NODE_URL)" ]; then
     local exist_port
-    exist_port="$(sed -nE '/"outbounds"/,/\}/ s/.*"server_port":[[:space:]]*([0-9]+).*/\1/p' "$sb" | head -n1)"
+    exist_port="$(sed -nE '/"outbounds"/,/\}/ s/.*"server_port"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$sb" | head -n1)"
     port_val="$(get_env PROXY_PORT)"
     if [ -z "$port_val" ] || [ "$port_val" = "$exist_port" ] || [ "$port_val" = "7890" ]; then
       [ -n "$exist_port" ] && set_env PROXY_PORT "$exist_port"
@@ -749,12 +750,12 @@ instance_proxy_addr() {
   local sb ob_type host port has_user
   sb="$(instance_singbox_path)"
   [ -f "$sb" ] || return 1
-  ob_type="$(sed -nE '/"outbounds"/,/\}/ s/.*"type":[[:space:]]*"([^"]*)".*/\1/p' "$sb" | head -n1)"
+  ob_type="$(sed -nE '/"outbounds"/,/\}/ s/.*"type"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$sb" | head -n1)"
   [ "$ob_type" = "socks" ] || return 1
-  has_user="$(sed -nE '/"outbounds"/,/\}/ s/.*"username":[[:space:]]*"([^"]+)".*/\1/p' "$sb" | head -n1)"
+  has_user="$(sed -nE '/"outbounds"/,/\}/ s/.*"username"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$sb" | head -n1)"
   [ -z "$has_user" ] || return 1
-  host="$(sed -nE '/"outbounds"/,/\}/ s/.*"server":[[:space:]]*"([^"]*)".*/\1/p' "$sb" | head -n1)"
-  port="$(sed -nE '/"outbounds"/,/\}/ s/.*"server_port":[[:space:]]*([0-9]+).*/\1/p' "$sb" | head -n1)"
+  host="$(sed -nE '/"outbounds"/,/\}/ s/.*"server"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$sb" | head -n1)"
+  port="$(sed -nE '/"outbounds"/,/\}/ s/.*"server_port"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$sb" | head -n1)"
   [ -n "$port" ] || return 1
   [ -z "$host" ] || [ "$host" = "host.docker.internal" ] && host="127.0.0.1"
   printf '%s:%s' "$host" "$port"
@@ -1183,6 +1184,32 @@ legacy_down() {
 }
 
 # 用独立窗口打开桌面（NO_BROWSER=1 时不打开）：优先 Chrome / Edge / Chromium，以支持无缝双向剪贴板
+# 把已打开的 Chrome 窗口调到最前，找到返回 0。用法：focus_chrome_window <网址> [reload]
+# 同时有多个 Chrome 在运行时（例如自动化程序开的），tell application 按名字可能问错实例，所以按进程号找；
+# 只认单标签窗口，每个进程最多等 3 秒
+focus_chrome_window() {
+  local pid
+  for pid in $(pgrep -x "Google Chrome" 2>/dev/null); do
+    if /usr/bin/perl -e 'alarm 3; exec @ARGV' osascript -l JavaScript -e '
+      function run(a) {
+        const app = Application(Number(a[0]));
+        for (const w of app.windows()) {
+          const u = w.tabs.url();
+          if (u.length === 1 && (u[0] === a[1] || u[0].startsWith(a[1] + "/"))) {
+            if (a[2] === "reload") w.tabs[0].reload();
+            w.index = 1;
+            app.activate();
+            return "FOUND";
+          }
+        }
+        return "";
+      }' "$pid" "$1" "${2:-}" 2>/dev/null | grep -q FOUND; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 open_desktop() {
   [ "${NO_BROWSER:-0}" = 1 ] && return 0
   if [ -d "/Applications/Google Chrome.app" ]; then
@@ -1349,10 +1376,10 @@ desktop_app_script() {
     '  locked="$(grep -E "^BOX_LOCKED_IP=" "$REPO/.env" 2>/dev/null | tail -n1 | cut -d= -f2-)"' \
     '  raw="$(cd "$REPO" && docker compose exec -T desktop curl -fsSL -m 5 https://ipinfo.io/json 2>/dev/null || true)"' \
     '  if [ -z "$raw" ]; then' \
-    '    ob_type="$(sed -nE "/\"outbounds\"/,/\}/ s/.*\"type\":[[:space:]]*\"([^\"]*)\".*/\1/p" "$REPO/proxy/sing-box.json" | head -n1)"' \
+    '    ob_type="$(sed -nE "/\"outbounds\"/,/\}/ s/.*\"type\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" "$REPO/proxy/sing-box.json" | head -n1)"' \
     '    if [ "$ob_type" = "socks" ]; then' \
-    '      host="$(sed -nE "/\"outbounds\"/,/\}/ s/.*\"server\":[[:space:]]*\"([^\"]*)\".*/\1/p" "$REPO/proxy/sing-box.json" | head -n1)"' \
-    '      port="$(sed -nE "/\"outbounds\"/,/\}/ s/.*\"server_port\":[[:space:]]*([0-9]+).*/\1/p" "$REPO/proxy/sing-box.json" | head -n1)"' \
+    '      host="$(sed -nE "/\"outbounds\"/,/\}/ s/.*\"server\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" "$REPO/proxy/sing-box.json" | head -n1)"' \
+    '      port="$(sed -nE "/\"outbounds\"/,/\}/ s/.*\"server_port\"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p" "$REPO/proxy/sing-box.json" | head -n1)"' \
     '      [ -z "$host" ] || [ "$host" = "host.docker.internal" ] && host="127.0.0.1"' \
     '      raw="$(curl -fsSL -m 5 --socks5-hostname "${host}:${port}" https://ipinfo.io/json 2>/dev/null || true)"' \
     '    fi' \
