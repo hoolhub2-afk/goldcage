@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 双击修改网络出口（更换 VPN 节点/订阅链接，或切回本机代理端口）及目录/宿主机互通配置
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=lib-instance.sh

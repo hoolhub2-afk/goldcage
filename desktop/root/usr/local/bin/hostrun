@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # hostrun：在容器 / 虚拟机里把命令下发到物理宿主机执行（支持 macOS / Windows / Linux，基于 claude-vm-hostrun）。
 # - 自动把当前目录（共享路径）换算成宿主机路径（支持 UNIX /Users/... 与 Windows C:/...、D:/...）。
 # - 所有任务都在宿主机独立后台守护运行（macOS/Linux 用独立 tmux 服务，Windows 用独立 WMI/PowerShell 守护进程）：
@@ -8,6 +9,7 @@ set -u
 
 CONF="${HOSTRUN_CONF:-$HOME/.config/claude-vm-hostrun/env}"
 SHARE_MAPS=()
+PROTO_ID="xV3bklma"
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && . "$CONF"
 HOST_ALIAS=${HOST_ALIAS:-host}

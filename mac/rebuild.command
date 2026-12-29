@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 双击：先备份数据，再用最新的 Dockerfile 重建桌面容器（改过 desktop/ 下的文件后用）。
 # 登录状态、Chrome 资料、Claude Code 都在数据卷里，重建不会丢；为保险起见，重建前先把数据卷打包备份到
 # ~/goldcage-backups/。新容器起不来时自动换回重建前的镜像。

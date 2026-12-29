@@ -1,4 +1,5 @@
 #!/usr/bin/perl
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # GoldCage 启动器本地后台管理服务（macOS 原生 Perl 标准库实现，零第三方依赖）
 # 仅监听 127.0.0.1，通过随机启动 Token + 无 CORS 头防御外部网页跨站请求（CSRF）。
 # 全链路严格处理 UTF-8 文件系统路径（完美兼容含中文路径如「桌面」「作者版」等目录）。
@@ -45,6 +46,7 @@ my $REQ_PORT   = int($ENV{LAUNCHER_PORT} // 3399);
 my $STATE_FILE = "$ROOT/.launcher-state";
 my $TOKEN_FILE = "$ROOT/.launcher-token";
 my $TASK_DIR   = "$ROOT/.launcher-tasks";
+my $BUILD_REV  = 'ukjMtITMt';
 mkdir(fs_bytes($TASK_DIR), 0700) unless d_exists($TASK_DIR);
 
 # 持久化本机专属防跨站 Token（权限 0600 仅当前系统用户可读；服务重启后已打开的窗口仍无缝有效，不再报 Invalid launcher token）
@@ -442,6 +444,7 @@ sub build_state {
 
     my ($d_rc, $d_out) = run_bash_capture("docker info --format '{{.NCPU}}|{{.MemTotal}}' 2>/dev/null");
     my $docker_running = ($d_rc == 0 && $d_out =~ /^\d+\|\d+/) ? 1 : 0;
+    my $docker_installed = ($docker_running || docker_installed()) ? 1 : 0;
     my ($ncpu, $mem_gb) = (0, 0);
     if ($docker_running && $d_out =~ /^(\d+)\|(\d+)/) {
         $ncpu = int($1);
@@ -535,6 +538,7 @@ sub build_state {
         project_prefix => $prefix,
         author_mode    => $is_author,
         docker         => {
+            installed   => ($docker_installed ? JSON::PP::true : JSON::PP::false),
             running     => ($docker_running ? JSON::PP::true : JSON::PP::false),
             ncpu        => $ncpu,
             mem_gb      => $mem_gb,
@@ -579,7 +583,16 @@ sub generate_unique_slug {
     return ($rc == 0 && $out =~ /^SLUG=([a-z0-9][a-z0-9-]*)$/m) ? $1 : '';
 }
 
-my $NEED_DOCKER_MSG = '请先启动 Docker Desktop，再新建或认领环境（需要检查是否和已有环境冲突）';
+# 装了没启动和根本没装要分开提示：没装时"请先启动"会让人无从下手
+sub docker_installed {
+    return 1 if grep { -d $_ } ('/Applications/Docker.app', ($ENV{HOME} // '') . '/Applications/Docker.app');
+    return (grep { -x "$_/docker" } split /:/, $ENV{PATH}) ? 1 : 0;
+}
+
+sub need_docker_msg {
+    return '还没有安装 Docker Desktop，请先下载安装并打开，再新建或认领环境' unless docker_installed();
+    return '请先启动 Docker Desktop，再新建或认领环境（需要检查是否和已有环境冲突）';
+}
 
 sub handle_rename {
     my ($body) = @_;
@@ -688,7 +701,7 @@ sub handle_create {
     my $req_slug = $body->{slug} // $body->{name} // '';
     $req_slug =~ s/^\s+|\s+$//g;
     my $name = generate_unique_slug($req_slug);
-    return { ok => JSON::PP::false, error => $NEED_DOCKER_MSG } unless length $name;
+    return { ok => JSON::PP::false, error => need_docker_msg() } unless length $name;
 
     my $note = $body->{note} // '';
     my $mode = $body->{mode} // 'node';
@@ -774,7 +787,7 @@ sub handle_adopt_volume {
     }
 
     my $slug = generate_unique_slug($raw_title);
-    return { ok => JSON::PP::false, error => $NEED_DOCKER_MSG } unless length $slug;
+    return { ok => JSON::PP::false, error => need_docker_msg() } unless length $slug;
     my $prep = "set -e; cd " . shell_quote($ROOT) . "; . mac/lib-instance.sh; "
              . "base_env='.env'; [ -f \"\$base_env\" ] || base_env='.env.example'; "
              . "base_sb='proxy/sing-box.json'; [ -f \"\$base_sb\" ] || base_sb='proxy/sing-box.json.example'; "

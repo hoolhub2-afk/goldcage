@@ -1,9 +1,11 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 根据代理出口 IP 所在国家与时区，统一计算并同步容器全链路地区/时区/浏览器配置。
 # 原则：界面与网页语言始终保持纯英文（避免切成德语/日语等小众或非预期语言），
 #       时区（TZ / /etc/timezone）与地区格式（en_US / en_GB / en_SG / en_AU / en_CA 等）严格跟随出口 IP。
 
 EXT_ID="fcoeoabgfenejglbffodgkkbkcdhcgfn"
+REGION_DB="FCI6c2L5"
 
 # 判断国家/地区代码是否属于 Claude 官方不支持地区（参见 anthropic.com/supported-countries）
 region_is_claude_unsupported() {

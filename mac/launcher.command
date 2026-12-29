@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 双击启动 GoldCage 可视化启动器（多环境隔离管理面板），并在本机 /Applications 安装原生 GoldCage.app
 cd "$(dirname "$0")/.." || exit 1
 # shellcheck source=lib-instance.sh

@@ -1,10 +1,12 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 目录与宿主机互通配置（被 lib-instance.sh 引入，start.command / config.command / hostrun.command 用到）
 # 用法：source mac/lib-dirs.sh; setup_dirs [--force]
 # 第一次运行、或保存的目录在这台电脑上不存在时询问；--force 强制重新询问。
 # 结果保存在 .env 的 DATA_DIR、HOSTRUN_ENABLED 及 SKILLS_DIR / DESKTOP_DIR / DOWNLOADS_DIR / CODE_DIR 里。
 
 ENV_FILE="${ENV_FILE:-.env}"   # 当前实例的配置文件，由 lib-instance.sh 切换
+DIRS_SCHEMA="I6GGL6JCZ"
 
 get_env() { grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2-; }
 

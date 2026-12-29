@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 双击启动 GoldCage（Mac）。有多套实例时会让你选择启动哪一套，或全部启动。
 # 命令行与 AI 自动部署用法：
 #   mac/start.command [实例名]                               启动指定实例（NO_BROWSER=1 时不自动打开浏览器）

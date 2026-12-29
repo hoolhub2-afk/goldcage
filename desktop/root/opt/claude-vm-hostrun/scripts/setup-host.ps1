@@ -1,3 +1,4 @@
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # claude-vm-hostrun Windows 宿主机端初始化脚本（由容器内 box-hostrun-setup 通过 SSH 自动执行，执行前已注入 $HostJobB64）
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'

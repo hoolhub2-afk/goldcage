@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 多开与每套独立身份（被 mac/*.command 调用：source mac/lib-instance.sh）。兼容 macOS 自带的 bash 3.2。
 #
 # 实例：
@@ -8,6 +9,7 @@
 # 配置格式修订：yyzjjeYv1BO0Kta9lWOL4_sL
 
 INSTANCES_DIR="instances"
+INSTANCE_SCHEMA="58VWaxV3b"
 # shellcheck source=lib-dirs.sh
 . mac/lib-dirs.sh   # get_env / set_env / setup_dirs，都作用于 $ENV_FILE
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 双击一键打通或刷新宿主机 SSH 互通（hostrun）：
 # - 自动授权容器 SSH 公钥到本机 ~/.ssh/authorized_keys
 # - 刷新本机 PATH 与环境变量快照（本机新装了 brew / node 工具或改了 ~/.zshrc 后运行一次即可）

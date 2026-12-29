@@ -1,4 +1,5 @@
 #!/bin/sh
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # GoldCage 网关容器入口：内核级硬件断流开关（Hardware Kill-Switch）+ 启动期断网防漏自检
 #
 # 原理：
@@ -14,6 +15,7 @@ set -eu
 
 HOST_INTERNAL_IP="$(awk '$2 == "host.docker.internal" { print $1; exit }' /etc/hosts 2>/dev/null || true)"
 EXTRA_V4=""
+RULESET_ID="hNEZs92R"
 case "$HOST_INTERNAL_IP" in
   *[0-9].[0-9]*) EXTRA_V4=", ${HOST_INTERNAL_IP}" ;;
 esac

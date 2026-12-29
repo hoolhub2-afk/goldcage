@@ -1,4 +1,5 @@
-﻿# GoldCage 启动器本地后台服务与原生窗口应用安装器（Windows 原生 PowerShell 5.1+，零外部依赖、免管理员权限）
+﻿# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
+# GoldCage 启动器本地后台服务与原生窗口应用安装器（Windows 原生 PowerShell 5.1+，零外部依赖、免管理员权限）
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\server.ps1              # 启动服务并打开独立 App 窗口 + 安装本机应用快捷方式
 #   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\server.ps1 -InstallOnly # 仅安装开始菜单与桌面 GoldCage 应用
@@ -22,6 +23,12 @@ $UiHtmlPath   = Join-Path $Root 'launcher\ui\index.html'
 
 if (-not (Test-Path -LiteralPath $TaskDir)) {
     New-Item -ItemType Directory -Force -Path $TaskDir | Out-Null
+}
+
+# Windows 自带的 PowerShell 5.1 给外部程序传参时会吃掉参数里的双引号，要先转义成 \"；7.3 起已修正，不能重复转义
+function ConvertTo-NativeArg([string]$s) {
+    if ($PSVersionTable.PSVersion -ge [version]'7.3') { return $s }
+    return ($s -replace '(\\*)"', '$1$1\"')
 }
 
 function Test-LocalPort([int]$P) {
@@ -130,7 +137,7 @@ if (-not $Daemon) {
     }
 
     Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Daemon', '-ListenPort', "$ListenPort"
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'), '-Daemon', '-ListenPort', "$ListenPort"
     ) | Out-Null
 
     for ($i = 0; $i -lt 35; $i++) {
@@ -243,8 +250,21 @@ function Test-InstanceNameTaken([string]$Name) {
     return [bool](docker ps -aq --filter "label=com.docker.compose.project=$(Get-ProjectPrefix)-$Name" 2>$null)
 }
 
+# 装了没启动和根本没装要分开提示
+function Test-DockerInstalled {
+    if (Get-Command docker -ErrorAction SilentlyContinue) { return $true }
+    if (-not $env:ProgramFiles) { return $false }
+    return (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'))
+}
+
+function Get-NeedDockerMessage {
+    if (-not (Test-DockerInstalled)) { return '还没有安装 Docker Desktop，请先下载安装并打开，再新建或认领环境' }
+    return '请先启动 Docker Desktop，再新建或认领环境（需要检查是否和已有环境冲突）'
+}
+
 # work → work-2 → work-3；中文等不能当标识的用 env-2、env-3…；Docker 没运行时查不了，返回空串
 function Get-UniqueInstanceName([string]$Wanted) {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return '' }
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { return '' }
     if ($Wanted -cmatch '^[a-z0-9][a-z0-9\-]{0,15}$' -and $Wanted -notin @('default', 'all')) {
@@ -339,7 +359,7 @@ function Get-LauncherState {
 
     if ($dRun) {
         try {
-            $psLines = @(docker ps -a --format '{{.ID}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}' 2>$null)
+            $psLines = @(docker ps -a --format (ConvertTo-NativeArg '{{.ID}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}') 2>$null)
             foreach ($ln in $psLines) {
                 $sp = $ln -split '\|', 5
                 if ($sp.Count -lt 5) { continue }
@@ -355,7 +375,7 @@ function Get-LauncherState {
                         $ins = (docker inspect $cid 2>$null | ConvertFrom-Json)[0]
                         foreach ($m in $ins.Mounts) { if ($m.Destination -eq '/config') { $discProjs[$pj].data_volume = $(if ($m.Name) { [string]$m.Name } else { [string]$m.Source }) } }
                         if ($cst -eq 'running') {
-                            $meta = (docker exec $cid sh -c 'v=""; p=""; [ -r /config/.identity ] && { v=$(grep -E "^VENDOR=" /config/.identity | head -n1 | cut -d= -f2- | sed "s/\\\\ / /g"); p=$(grep -E "^PRODUCT=" /config/.identity | head -n1 | cut -d= -f2- | sed "s/\\\\ / /g"); }; [ -r /config/.region ] && . /config/.region 2>/dev/null; [ -z "$SAVED_TZ" ] && [ -r /etc/timezone ] && SAVED_TZ=$(cat /etc/timezone); printf "%s|%s|%s|%s|%s|%s\n" "${v}${p:+ $p}" "$SAVED_IP" "$SAVED_COUNTRY" "$SAVED_CITY" "$SAVED_TZ" "$SAVED_LANG"' 2>$null) -join ''
+                            $meta = (docker exec $cid sh -c (ConvertTo-NativeArg 'v=""; p=""; [ -r /config/.identity ] && { v=$(grep -E "^VENDOR=" /config/.identity | head -n1 | cut -d= -f2- | sed "s/\\\\ / /g"); p=$(grep -E "^PRODUCT=" /config/.identity | head -n1 | cut -d= -f2- | sed "s/\\\\ / /g"); }; [ -r /config/.region ] && . /config/.region 2>/dev/null; [ -z "$SAVED_TZ" ] && [ -r /etc/timezone ] && SAVED_TZ=$(cat /etc/timezone); printf "%s|%s|%s|%s|%s|%s\n" "${v}${p:+ $p}" "$SAVED_IP" "$SAVED_COUNTRY" "$SAVED_CITY" "$SAVED_TZ" "$SAVED_LANG"') 2>$null) -join ''
                             $mp = $meta -split '\|', 6
                             if ($mp.Count -ge 6) {
                                 $discProjs[$pj].hw = ($mp[0] -replace '\\ ', ' '); $discProjs[$pj].ip = $mp[1]; $discProjs[$pj].cc = $mp[2]
@@ -464,7 +484,7 @@ function Get-LauncherState {
         os             = 'windows'
         project_prefix = $prefix
         author_mode    = $author
-        docker         = [ordered]@{ running = $dRun; ncpu = $ncpu; mem_gb = $memGb; image_ready = $imgReady }
+        docker         = [ordered]@{ installed = ($dRun -or (Test-DockerInstalled)); running = $dRun; ncpu = $ncpu; mem_gb = $memGb; image_ready = $imgReady }
         summary        = [ordered]@{ total = $instList.Count; running = $runCnt; stopped = $stopCnt }
         orphan_volumes = ,$orphans
         instances      = ,$instList
@@ -485,7 +505,7 @@ function Start-LauncherTask([string[]]$PsArgs) {
         "[IO.File]::WriteAllText('$($exitFile -replace "'", "''")', ""`$ec`n"")"
     ) -join "`r`n"
     [IO.File]::WriteAllText($runner, $body, [Text.Encoding]::UTF8)
-    Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner) | Out-Null
+    Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $runner + '"')) | Out-Null
     return $tid
 }
 
@@ -668,7 +688,7 @@ while ($true) {
                 $err = ''
                 if ($vol -notmatch '^[A-Za-z0-9_.\-]+$') { $err = '数据卷名称无效' }
                 elseif (-not $nm) { $err = '请输入环境名称' }
-                elseif (-not $slug) { $err = '请先启动 Docker Desktop，再新建或认领环境（需要检查是否和已有环境冲突）' }
+                elseif (-not $slug) { $err = (Get-NeedDockerMessage) }
                 elseif ((docker ps -aq --filter "volume=$vol" 2>$null) -or @(Get-LocalEnvFiles | Where-Object { (Read-EnvMap $_)['DATA_VOLUME'] -eq $vol }).Count -gt 0) {
                     $err = "数据卷 $vol 已被另一套环境使用，不能重复认领"
                 }
@@ -717,7 +737,7 @@ while ($true) {
                 $rawTitle = if ($jb.display_name) { ([string]$jb.display_name).Trim() } else { ([string]$jb.name).Trim() }
                 $nm = Get-UniqueInstanceName $rawTitle
                 if (-not $nm) {
-                    Send-JsonResponse $stream '200 OK' @{ ok = $false; error = '请先启动 Docker Desktop，再新建或认领环境（需要检查是否和已有环境冲突）' }
+                    Send-JsonResponse $stream '200 OK' @{ ok = $false; error = (Get-NeedDockerMessage) }
                     $client.Close(); continue
                 }
                 $tArgs = @('-File', $GoldCagePs1, '-Action', 'new-instance', '-Instance', $nm, '-Auto')
@@ -736,6 +756,7 @@ while ($true) {
                 $ef = Join-Path $Root "instances\$nm\.env"
                 for ($i = 0; $i -lt 60; $i++) {
                     if ((Read-EnvMap $ef)['DATA_VOLUME'] -eq "desktop-${nm}_config") { break }
+                    if (Test-Path -LiteralPath (Join-Path $TaskDir "$tid.exit")) { break }   # 任务已失败退出，不必再等
                     Start-Sleep -Milliseconds 250
                 }
                 Send-JsonResponse $stream '200 OK' @{ ok = $true; name = $nm; display_name = $rawTitle; task_id = $tid }
@@ -802,7 +823,7 @@ while ($true) {
                     }
                     Send-JsonResponse $stream '200 OK' @{ ok = $true; opened = $true; url = "http://127.0.0.1:$prt" }
                 } elseif ($act -eq 'claude-terminal') {
-                    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $GoldCagePs1, '-Action', 'claude', '-Instance', $inst) | Out-Null
+                    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $GoldCagePs1 + '"'), '-Action', 'claude', '-Instance', $inst) | Out-Null
                     Send-JsonResponse $stream '200 OK' @{ ok = $true }
                 } elseif ($act -eq 'box-check') {
                     $out = (& docker compose -p $proj --env-file $ef -f compose.yaml exec -T -u root desktop /usr/local/bin/box-check 2>&1) -join "`n"

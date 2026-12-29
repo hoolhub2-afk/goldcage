@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # claude-vm-hostrun：宿主机端配置。在宿主机上执行（setup-vm.sh 会通过 ssh 自动调用；也可以在宿主机上直接 bash setup-host.sh）。
 # 做三件事，可重复运行：
 #   1. 没有 tmux 就用 Homebrew 装上（没有 Homebrew 则跳过并提示，不会自动装 Homebrew）

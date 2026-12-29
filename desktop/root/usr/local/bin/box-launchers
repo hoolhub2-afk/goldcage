@@ -1,8 +1,10 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 生成用户级启动器：给 Chrome / Claude 桌面版加 --no-sandbox，并放一个"Claude Code"终端入口。
 # 写在 /config/.local/share/applications，优先级高于系统文件，软件升级不会覆盖。
 H=/config
 APPS="$H/.local/share/applications"
+LAYOUT_REV="onIklXWa"
 # 全流量已由 sing-box TUN 透明代理接管，不传明文 --proxy-server；仅保留沙箱、对应地区纯英文 UI、HiDPI 与防 WebRTC 泄漏参数
 REG_APP_LOCALE="en-US"
 # shellcheck disable=SC1091

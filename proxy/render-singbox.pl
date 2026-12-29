@@ -1,4 +1,5 @@
 #!/usr/bin/perl
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # GoldCage 节点链接 / 订阅内容 → sing-box 1.14 纯全局配置生成器（macOS / Linux 原生 Perl，零第三方依赖）
 # 支持：
 #   1) 本机/局域网端口模式：--mode port --port 7890 | 192.168.1.10:7890
@@ -16,6 +17,7 @@ utf8::decode($_) for @ARGV;
 
 my ($mode, $port_spec, $uri_arg, $sub_file, $select, $out_file, $list_only, $mixed_only) =
    ('node', '', '', '', '', '', 0, 0);
+my $tag_salt = 'klma8V2Z';
 
 while (@ARGV) {
     my $a = shift @ARGV;

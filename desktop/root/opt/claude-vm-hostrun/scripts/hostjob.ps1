@@ -1,3 +1,4 @@
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # claude-vm-hostrun Windows 宿主机任务执行与管理引擎（PowerShell 5.1+ 原生实现，无需 tmux / WSL）
 # 由 setup-host.ps1 部署到 $HOME\.config\claude-vm-hostrun\hostjob.ps1，供容器内 hostrun 通过 SSH 调用。
 param(

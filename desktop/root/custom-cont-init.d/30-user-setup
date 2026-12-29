@@ -1,4 +1,5 @@
 #!/usr/bin/with-contenv bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 用户环境：sudo、Claude Code（原生安装，可自动更新）、启动器、输入法、钥匙环自动解锁
 U=abc
 H=/config
@@ -25,6 +26,18 @@ grep -q '.local/bin' "$H/.profile" 2>/dev/null || echo 'export PATH="$HOME/.loca
 
 # 4) 自启动：fcitx5 输入法、钥匙环（空密码自动解锁，用于保存 Claude 登录状态）
 mkdir -p "$H/.config/autostart"
+# 全新安装还没有任何钥匙环：gnome-keyring 用空密码"解锁"时不会自动创建，Claude 首次保存登录状态就会弹窗要求设密码。
+# 这里预建一个空密码的默认钥匙环（和在弹窗里两栏留空的结果相同）；已有钥匙环时绝不改动，否则会丢登录状态
+KEYRINGS="$H/.local/share/keyrings"
+if [ ! -e "$KEYRINGS/default" ] && ! compgen -G "$KEYRINGS/*.keyring" >/dev/null; then
+  mkdir -p "$KEYRINGS"
+  now="$(date +%s)"
+  printf '[keyring]\ndisplay-name=Default Keyring\nctime=%s\nmtime=%s\nlock-on-idle=false\nlock-after=false\n' "$now" "$now" \
+    > "$KEYRINGS/Default_Keyring.keyring"
+  printf 'Default_Keyring' > "$KEYRINGS/default"
+  chmod 700 "$KEYRINGS"
+  chmod 600 "$KEYRINGS/Default_Keyring.keyring"
+fi
 # 旧版本用过带项目名的文件名，换成通用名字
 rm -f "$H/.config/autostart/claudebox-keyring.desktop" "$H/.config/autostart/claudebox-trust-launchers.desktop" \
       "$H/.config/autostart/claudebox-fix-x11-unicode.desktop"

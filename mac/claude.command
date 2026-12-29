@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 双击或在任意本机终端（Terminal / iTerm2 / Ghostty / Cursor / VS Code）运行：
 # 直接在本机原生终端里操作容器内的官方 Claude Code CLI（无需打开浏览器远程桌面，无视频编码开销，零第三方 SDK 风控）。
 #

@@ -1,4 +1,5 @@
 #!/bin/bash
+# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
 # 在容器内以干净的桌面会话环境启动官方 Claude Code CLI（或 --shell 进入交互式 bash）。
 # 清理规则与 /defaults/startwm.sh 保持一致：清掉容器初始化、Selkies 画面参数与底座内部变量，
 # 让本机终端直连（docker exec）或自定义工具启动的进程看到与桌面内一致的干净 Linux 环境。

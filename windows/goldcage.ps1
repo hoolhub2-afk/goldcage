@@ -1,4 +1,5 @@
-﻿# GoldCage Windows 控制脚本（由 start.bat / new-instance.bat / config.bat / rebuild.bat / hostrun.bat / claude.bat / stop.bat / check.bat 调用）
+﻿# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
+# GoldCage Windows 控制脚本（由 start.bat / new-instance.bat / config.bat / rebuild.bat / hostrun.bat / claude.bat / stop.bat / check.bat 调用）
 #   -Action start       ：已在运行就直接检查出口与宿主机互通并打开窗口；否则启动（支持多实例选择）
 #   -Action new-instance：新建一套独立隔离实例（独立端口、独立数据卷、独立 VPN 节点/出口 IP、独立硬件身份）
 #   -Action claude      ：直接在本机原生终端启动容器内的官方 Claude Code CLI（无需打开网页远程桌面）
@@ -85,6 +86,12 @@ function Select-Instance([string]$Given, [bool]$AllowAll = $false) {
     if ([int]::TryParse($sel, [ref]$idx) -and $idx -ge 1 -and $idx -le $all.Count) { return $all[$idx - 1] }
     if ($all.Contains($sel)) { return $sel }
     Fail "没有这个选项：$sel"
+}
+
+# Windows 自带的 PowerShell 5.1 给外部程序传参时会吃掉参数里的双引号，要先转义成 \"；7.3 起已修正，不能重复转义
+function ConvertTo-NativeArg([string]$s) {
+    if ($PSVersionTable.PSVersion -ge [version]'7.3') { return $s }
+    return ($s -replace '(\\*)"', '$1$1\"')
 }
 
 function Invoke-Compose {
@@ -808,7 +815,7 @@ try {
         } else {
             Write-Host "  请在弹出的 Windows 管理员授权框中点击「是」，以自动开启本机 OpenSSH 服务与容器免密登录..." -ForegroundColor Yellow
             try {
-                Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $elevScript) -Verb RunAs -Wait -ErrorAction Stop
+                Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $elevScript + '"')) -Verb RunAs -Wait -ErrorAction Stop
             } catch {
                 Remove-Item -LiteralPath $elevScript, $statusFile -Force -ErrorAction SilentlyContinue
                 Write-Host "  ! 未授予管理员权限，暂未开启宿主机 SSH 互通（桌面仍可正常使用；需要时双击 windows\hostrun.bat 即可开启）。" -ForegroundColor Yellow
@@ -1758,7 +1765,7 @@ if ($Action -in @('claude', 'shell')) {
     ) -join "`n"
 
     $termVal = if ($env:TERM) { $env:TERM } else { 'xterm-256color' }
-    $execArgs = @('exec', '-u', 'abc', '-e', "TERM=$termVal", 'desktop', '/bin/bash', '-c', $innerCmd, 'box-claude', $targetCwd, $shellOnly) + @($forwardArgs)
+    $execArgs = @('exec', '-u', 'abc', '-e', "TERM=$termVal", 'desktop', '/bin/bash', '-c', (ConvertTo-NativeArg $innerCmd), 'box-claude', $targetCwd, $shellOnly) + @($forwardArgs | ForEach-Object { ConvertTo-NativeArg $_ })
     Invoke-Compose @execArgs
     exit $LASTEXITCODE
 }

@@ -1,4 +1,5 @@
-﻿# GoldCage 节点链接 / 订阅内容 → sing-box 1.14 纯全局配置生成器（Windows 原生 PowerShell 5.1+，零外部依赖）
+﻿# GoldCage 金丝笼 · 作者 jidouqie（全网同名「吉豆茄」）· github.com/jidouqie/goldcage · 禁止去除署名，见 LICENSE-KEEP-ATTRIBUTION
+# GoldCage 节点链接 / 订阅内容 → sing-box 1.14 纯全局配置生成器（Windows 原生 PowerShell 5.1+，零外部依赖）
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File proxy\render-singbox.ps1 -Mode port -Port "7890" -Out "proxy\sing-box.json"
 #   powershell -NoProfile -ExecutionPolicy Bypass -File proxy\render-singbox.ps1 -Mode node -Uri "vless://..." -Out "proxy\sing-box.json"
@@ -16,6 +17,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:RenderRev = 'oS55GWZ5'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 function New-JsonList([object[]]$Items) {
