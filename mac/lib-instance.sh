@@ -1302,6 +1302,7 @@ start_instance() {
     check_and_lock_region_ip
     echo "实例 $INSTANCE 已在运行，正在打开桌面..."
     ensure_hostrun
+    install_goldcage_app
     open_desktop "$port"
     return 0
   fi
@@ -1329,6 +1330,7 @@ start_instance() {
     fi
   done
   ensure_hostrun
+  install_goldcage_app   # 自动部署（NO_BROWSER=1）不开浏览器，也要装上启动器应用
   open_desktop "$port"
   echo "实例 $INSTANCE 已启动：http://127.0.0.1:$port"
 }
@@ -1438,6 +1440,7 @@ install_goldcage_app() {
     mkdir -p "$apps_dir" 2>/dev/null || return 0
   fi
   app="$apps_dir/GoldCage.app"
+  GOLDCAGE_APP_PATH="$app"
   exe="$app/Contents/MacOS/GoldCageLauncher"
   want="$(printf '%s\n' \
     '#!/bin/bash' \
@@ -1476,6 +1479,8 @@ EOS
     && sips -s format icns "$img/icon.png" --out "$app/Contents/Resources/GoldCage.icns" >/dev/null 2>&1 || true
   rm -rf "$img"
   touch "$app"
+  # 立即登记，让启动台和聚焦搜索马上能找到，不用等系统扫描
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 || true
   echo "  ✓ 已在本机安装应用：${app}（启动台 / 程序坞 / Spotlight 直接打开 GoldCage 独立窗口操作 Claude）"
   return 0
 }

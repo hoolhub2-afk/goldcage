@@ -71,7 +71,7 @@
    - 部署成功后执行一次完整自检：
      `docker compose exec -T -u root desktop /usr/local/bin/box-check`
    - 若 macOS 宿主机因未开启「系统设置 → 通用 → 共享 → 远程登录」暂未接通 `hostrun`，提醒用户开启该开关后双击 `mac/hostrun.command` 即可一键接通。
-   - 向用户汇报：① 网页桌面地址 `http://127.0.0.1:3000`（建议用 Chrome 或 Edge 打开）；② 本机原生终端直连 CLI 入口 `mac/claude.command`（或 `windows\claude.bat`）；③ 锁定的出口 IP、国家与时区自检结果。
+   - 向用户汇报：① 网页桌面地址 `http://127.0.0.1:3000`（建议用 Chrome 或 Edge 打开）；② 本机原生终端直连 CLI 入口 `mac/claude.command`（或 `windows\claude.bat`）；③ 锁定的出口 IP、国家与时区自检结果；④ 启动器应用已装好：macOS 在「应用程序」里（`GoldCage.app`），Windows 在桌面和开始菜单（`GoldCage`），打开后即可管理环境并进入 Claude。
 
 </details>
 

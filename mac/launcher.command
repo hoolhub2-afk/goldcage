@@ -70,4 +70,4 @@ if [ "${NO_BROWSER:-0}" != "1" ]; then
 fi
 
 echo "✓ GoldCage 启动器已就绪：${LAUNCHER_URL}"
-echo "✓ 本机应用已安装：/Applications/GoldCage.app（启动台 / 聚焦搜索 / 程序坞点击即可独立窗口打开操作 Claude）"
+echo "✓ 本机应用已安装：${GOLDCAGE_APP_PATH:-/Applications/GoldCage.app}（启动台 / 聚焦搜索 / 程序坞点击即可独立窗口打开操作 Claude）"

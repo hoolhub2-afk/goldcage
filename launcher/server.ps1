@@ -3,10 +3,12 @@
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\server.ps1              # 启动服务并打开独立 App 窗口 + 安装本机应用快捷方式
 #   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\server.ps1 -InstallOnly # 仅安装开始菜单与桌面 GoldCage 应用
+#   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\server.ps1 -UninstallApp # 卸载本机 GoldCage 应用（只移除快捷方式与登记，不删环境和数据；加 -NoBrowser 不弹提示）
 #   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\server.ps1 -Daemon      # 后台常驻监听模式
 param(
     [switch]$Daemon,
     [switch]$InstallOnly,
+    [switch]$UninstallApp,
     [switch]$NoBrowser,
     [int]$ListenPort = 3399
 )
@@ -20,6 +22,8 @@ $TaskDir      = Join-Path $Root '.launcher-tasks'
 $RenderScript = Join-Path $Root 'proxy\render-singbox.ps1'
 $GoldCagePs1  = Join-Path $Root 'windows\goldcage.ps1'
 $UiHtmlPath   = Join-Path $Root 'launcher\ui\index.html'
+# Claude 官方不支持的国家/地区，需与 windows\goldcage.ps1、mac/lib-instance.sh、region.sh 保持一致
+$UnsupportedCountries = @('CN','HK','MO','RU','BY','IR','KP','CU','SY','VE','MM','AF','SD','SS','SO','LY','YE','ER','CF','CD','ML','NI')
 
 if (-not (Test-Path -LiteralPath $TaskDir)) {
     New-Item -ItemType Directory -Force -Path $TaskDir | Out-Null
@@ -82,6 +86,18 @@ function Ensure-GoldCageIcon {
     } catch { return '' }
 }
 
+$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GoldCage'
+
+function Get-AppShortcutPaths {
+    $l = @()
+    $desk = [Environment]::GetFolderPath('Desktop')
+    $smenu = [Environment]::GetFolderPath('Programs')
+    if ($desk)  { $l += (Join-Path $desk  'GoldCage.lnk') }
+    if ($smenu) { $l += (Join-Path $smenu 'GoldCage.lnk') }
+    return $l
+}
+
+# 安装本机应用：桌面与开始菜单快捷方式，并登记到「设置 → 应用 → 已安装的应用」（仅当前用户，免管理员权限）。成功返回 $true
 function Install-WindowsGoldCageApp {
     $vbsPath = Join-Path $Root 'launcher\GoldCageApp.vbs'
     $psPath  = Join-Path $Root 'launcher\server.ps1'
@@ -90,17 +106,12 @@ function Install-WindowsGoldCageApp {
         ('cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $psPath + '"""'),
         'sh.Run cmd, 0, False'
     ) -join "`r`n"
-    [IO.File]::WriteAllText($vbsPath, $vbs, [Text.Encoding]::Default)
+    [IO.File]::WriteAllText($vbsPath, $vbs, [Text.Encoding]::Unicode)   # UTF-16：任何系统语言下都能正确处理中文路径
 
     $ico = Ensure-GoldCageIcon
     $wsh = New-Object -ComObject WScript.Shell
-    $targets = @()
-    $desk = [Environment]::GetFolderPath('Desktop')
-    $smenu = [Environment]::GetFolderPath('Programs')
-    if ($desk)  { $targets += (Join-Path $desk  'GoldCage.lnk') }
-    if ($smenu) { $targets += (Join-Path $smenu 'GoldCage.lnk') }
-
-    foreach ($lnkPath in $targets) {
+    $made = 0
+    foreach ($lnkPath in (Get-AppShortcutPaths)) {
         try {
             $sc = $wsh.CreateShortcut($lnkPath)
             $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
@@ -109,17 +120,47 @@ function Install-WindowsGoldCageApp {
             $sc.Description = 'GoldCage 多环境隔离启动器'
             if ($ico) { $sc.IconLocation = "$ico,0" }
             $sc.Save()
+            $made++
         } catch { }
     }
+
+    try {
+        $run = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$psPath`" -UninstallApp"
+        New-Item -Path $UninstallKey -Force | Out-Null
+        $vals = @{
+            DisplayName = 'GoldCage'; Publisher = 'jidouqie（吉豆茄）'; InstallLocation = $Root
+            URLInfoAbout = 'https://github.com/jidouqie/goldcage'
+            UninstallString = $run; QuietUninstallString = "$run -NoBrowser"
+        }
+        if ($ico) { $vals.DisplayIcon = $ico }
+        foreach ($k in $vals.Keys) { New-ItemProperty -Path $UninstallKey -Name $k -Value $vals[$k] -PropertyType String -Force | Out-Null }
+        foreach ($k in @('NoModify', 'NoRepair')) { New-ItemProperty -Path $UninstallKey -Name $k -Value 1 -PropertyType DWord -Force | Out-Null }
+    } catch { }
+    return ($made -gt 0)
+}
+
+# 只移除本机应用入口；容器、数据卷（登录状态）和项目文件夹都不动
+function Uninstall-WindowsGoldCageApp {
+    foreach ($f in (Get-AppShortcutPaths)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath (Join-Path $Root 'launcher\GoldCageApp.vbs') -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $UninstallKey -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($InstallOnly) {
-    Install-WindowsGoldCageApp
+    if (Install-WindowsGoldCageApp) { exit 0 } else { exit 1 }
+}
+
+if ($UninstallApp) {
+    Uninstall-WindowsGoldCageApp
+    if (-not $NoBrowser) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show("GoldCage 应用入口已移除。`n`n环境、登录状态和项目文件夹都还在：$Root`n需要时双击 windows\launcher.bat 可重新安装。", 'GoldCage')
+    }
     exit 0
 }
 
 if (-not $Daemon) {
-    Install-WindowsGoldCageApp
+    $appOk = Install-WindowsGoldCageApp
     if (Test-Path -LiteralPath $StateFile) {
         $st = (Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8).Trim()
         if ($st -match '^(\d+):(\d+)$') {
@@ -150,7 +191,7 @@ if (-not $Daemon) {
                     if ($ping.ok) {
                         if (-not $NoBrowser) { Open-AppWindow "http://127.0.0.1:$prt" }
                         Write-Host "✓ GoldCage 启动器已启动：http://127.0.0.1:$prt" -ForegroundColor Green
-                        Write-Host "✓ 已在桌面与开始菜单安装「GoldCage」应用，点击即可独立窗口操作 Claude" -ForegroundColor Green
+                        if ($appOk) { Write-Host "✓ 已在桌面与开始菜单安装「GoldCage」应用，点击即可独立窗口操作 Claude" -ForegroundColor Green }
                         exit 0
                     }
                 } catch { }
@@ -486,8 +527,8 @@ function Get-LauncherState {
         author_mode    = $author
         docker         = [ordered]@{ installed = ($dRun -or (Test-DockerInstalled)); running = $dRun; ncpu = $ncpu; mem_gb = $memGb; image_ready = $imgReady }
         summary        = [ordered]@{ total = $instList.Count; running = $runCnt; stopped = $stopCnt }
-        orphan_volumes = ,$orphans
-        instances      = ,$instList
+        orphan_volumes = $orphans
+        instances      = $instList
     }
 }
 
@@ -622,7 +663,7 @@ while ($true) {
                         $p = $l -split "`t", 4
                         $nodes.Add(@{ index = $p[0]; proto = $p[1]; endpoint = $p[2]; name = $p[3] })
                     }
-                    Send-JsonResponse $stream '200 OK' @{ ok = $true; nodes = ,$nodes }
+                    Send-JsonResponse $stream '200 OK' @{ ok = $true; nodes = $nodes }
                 }
                 $client.Close(); continue
             }
@@ -667,7 +708,7 @@ while ($true) {
                     $cc = (if ($go.country -and $go.country.Length -eq 2) { [string]$go.country } else { [string]$go.country_code }).ToUpperInvariant()
                     $tz = [string]$go.timezone
                     $ct = if ($go.city -and $go.region -and $go.city -ne $go.region) { "$($go.city), $($go.region)" } else { [string]$go.city }
-                    $unsup = ($cc -in @('CN','HK','MO','RU','BY','IR','KP','CU','SY','VE','MM','AF'))
+                    $unsup = ($cc -in $UnsupportedCountries)
                     $lang = if ($cc -in @('US','GB','SG','AU','CA','HK','IE','NZ')) { "en_${cc}.UTF-8" } elseif ($tz -match '^Europe/') { 'en_GB.UTF-8' } else { 'en_US.UTF-8' }
                     Send-JsonResponse $stream '200 OK' @{
                         ok = $true; reachable = $true; summary = $summary; ip = $ip; country = $cc; country_cn = $cc;
@@ -807,7 +848,7 @@ while ($true) {
                     $locked = [string]$em['BOX_LOCKED_IP']
                     if ($geo) {
                         $ip = $geo.ip; $cc = $geo.cc; $tz = $geo.tz; $ct = $geo.city
-                        if ($cc -in @('CN','HK','MO','RU','BY','IR','KP','CU','SY','VE','MM','AF')) {
+                        if ($cc -in $UnsupportedCountries) {
                             Send-JsonResponse $stream '200 OK' @{ ok = $true; blocked = $true; reason = 'unsupported_region'; url = "http://127.0.0.1:$prt"; locked_ip = $locked; current_ip = $ip; current_country = $cc; current_city = $ct; current_tz = $tz }
                         } elseif ($locked -and $ip -and $ip -ne $locked) {
                             Send-JsonResponse $stream '200 OK' @{ ok = $true; blocked = $true; reason = 'ip_changed'; url = "http://127.0.0.1:$prt"; locked_ip = $locked; current_ip = $ip; current_country = $cc; current_city = $ct; current_tz = $tz }
@@ -818,7 +859,7 @@ while ($true) {
                         Send-JsonResponse $stream '200 OK' @{ ok = $true; blocked = $true; reason = 'probe_failed'; url = "http://127.0.0.1:$prt"; locked_ip = $locked; current_ip = ''; current_country = ''; current_city = ''; current_tz = '' }
                     }
                 } elseif ($act -eq 'accept-ip-and-open') {
-                    if ($jb.new_ip -and ([string]$jb.country) -notin @('CN','HK','MO','RU','BY','IR','KP','CU','SY','VE','MM','AF')) {
+                    if ($jb.new_ip -and ([string]$jb.country) -notin $UnsupportedCountries) {
                         Write-EnvKey $ef 'BOX_LOCKED_IP' ([string]$jb.new_ip)
                     }
                     Send-JsonResponse $stream '200 OK' @{ ok = $true; opened = $true; url = "http://127.0.0.1:$prt" }

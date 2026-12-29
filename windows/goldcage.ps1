@@ -319,7 +319,9 @@ function Test-ClaudeUnsupportedCountry([string]$Country) {
 function Get-CountryCnName([string]$Country) {
     $map = @{
         'CN'='中国大陆'; 'HK'='中国香港'; 'MO'='中国澳门'; 'RU'='俄罗斯'; 'BY'='白俄罗斯';
-        'IR'='伊朗'; 'KP'='朝鲜'; 'CU'='古巴'; 'SY'='叙利亚'; 'VE'='委内瑞拉'; 'MM'='缅甸'; 'AF'='阿富汗'
+        'IR'='伊朗'; 'KP'='朝鲜'; 'CU'='古巴'; 'SY'='叙利亚'; 'VE'='委内瑞拉'; 'MM'='缅甸'; 'AF'='阿富汗';
+        'SD'='苏丹'; 'SS'='南苏丹'; 'SO'='索马里'; 'LY'='利比亚'; 'YE'='也门'; 'ER'='厄立特里亚';
+        'CF'='中非'; 'CD'='刚果（金）'; 'ML'='马里'; 'NI'='尼加拉瓜'
     }
     $cc = if ($Country) { $Country.Trim().ToUpperInvariant() } else { '' }
     if ($map.ContainsKey($cc)) { return $map[$cc] }
@@ -960,6 +962,18 @@ function Update-DesktopShortcut([string]$url) {
     } catch { }
 }
 
+# 部署完成后把启动器装成本机应用（桌面 + 开始菜单 + 已安装的应用）。自动部署（-Auto）不开浏览器，也要装
+function Install-LauncherApp {
+    $launcherSrv = Join-Path $Root 'launcher\server.ps1'
+    if (-not (Test-Path -LiteralPath $launcherSrv)) { return }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $launcherSrv -InstallOnly *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  ✓ 已在桌面与开始菜单安装「GoldCage」应用，打开它就能管理环境并进入 Claude" -ForegroundColor Green
+    } else {
+        Write-Host "  ! 「GoldCage」应用没有装上，可双击 windows\launcher.bat 重试（不影响已启动的桌面）" -ForegroundColor Yellow
+    }
+}
+
 function Check-DockerResources {
     try {
         $raw = (& docker info --format '{{.NCPU}}|{{.MemTotal}}' 2>$null)
@@ -1574,12 +1588,8 @@ function Start-Box([bool]$OpenBrowser = $true) {
         Open-Desktop $url
         Write-Host "GoldCage 已启动：$url（建议用 Chrome 或 Edge 打开，剪贴板才能双向使用）" -ForegroundColor Green
         if ($script:CurrentInstance -eq 'default') { Update-DesktopShortcut $url }
-        $launcherSrv = Join-Path $Root 'launcher\server.ps1'
-        if (Test-Path -LiteralPath $launcherSrv) {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File $launcherSrv -InstallOnly *> $null
-            Write-Host "  ✓ 已在桌面与开始菜单安装「GoldCage」应用，点击即可独立窗口管理多环境并操作 Claude" -ForegroundColor Green
-        }
     }
+    Install-LauncherApp
     # 署名声明：GoldCage 由 jidouqie 免费提供（抖音「吉豆茄」）；作者自用（LICENSE_KEY 哈希匹配）时不显示
     if (-not (Test-AuthorMode)) {
         Write-Host ""
@@ -1802,6 +1812,7 @@ if ($Action -eq 'start') {
         Test-AndLockRegionIp
         Write-Host "实例 $($script:CurrentInstance) 已在运行：$url" -ForegroundColor Green
         Ensure-Hostrun $false
+        Install-LauncherApp
         if (-not $Auto) {
             Open-Desktop $url
             if ($script:CurrentInstance -eq 'default') { Update-DesktopShortcut $url }
