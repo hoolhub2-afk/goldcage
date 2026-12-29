@@ -119,8 +119,9 @@ RUN set -eux; \
 ARG BOX_COUNTRY=auto
 ARG BOX_TZ=auto
 ARG BOX_LANG=auto
-RUN . /usr/local/lib/region.sh && \
+# region.sh 用了 bash 语法，必须用 bash 执行；RUN 默认的 /bin/sh 是 dash，会报语法错误（退出码 2）
+RUN bash -c '. /usr/local/lib/region.sh && \
     region_compute_profile "${BOX_COUNTRY}" "${BOX_TZ}" "${BOX_LANG}" && \
-    region_apply_system
+    region_apply_system'
 
 LABEL org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0 AND LicenseRef-GoldCage-No-AI-Training-1.0 AND LicenseRef-GoldCage-Keep-Attribution-1.0"
